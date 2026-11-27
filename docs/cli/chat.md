@@ -74,7 +74,7 @@ Starting the process is still what makes a composition reproducible when Evoke d
 
 ### MLX notes
 
-`mlx_lm.server` has no context-size or GPU-offload flag — MLX uses unified memory and takes no context cap. So `gpu_layers` is reported as having no effect, and `context_window` remains a purely Evoke-side history budget. This is also why mlx is the runtime with the least at stake in connecting to a running server: its launch arguments are only `--model`, `--host` and `--port`, and every sampling setting (`temperature`, `top_p`, `max_output_tokens`, `repeat_penalty`, `thinking`) travels in each request. Two chats with entirely different sampling profiles share one server correctly.
+`mlx_lm.server` has no context-size or GPU-offload flag — MLX uses unified memory and takes no context cap. So `gpu_layers` is reported as having no effect, and `context_window` remains a purely Evoke-side history budget. This is also why mlx is the runtime with the least at stake in connecting to a running server: its launch arguments are only `--model`, `--host`, `--port` and an optional `--prompt-cache-bytes`, and every sampling setting (`temperature`, `top_p`, `max_output_tokens`, `repeat_penalty`, `thinking`) travels in each request. Two chats with entirely different sampling profiles share one server correctly.
 
 Its `/health` also answers `200` immediately, before any model is loaded. An MLX backend is therefore "ready" as soon as the port serves, and the model load lands on your first turn.
 
@@ -146,6 +146,25 @@ The system prompt is always pinned and the newest user message is always kept. W
 
 Token counts are conservatively estimated (Evoke does not query the backend tokenizer), so `safety_margin` absorbs the slack.
 
+### The prompt cache
+
+Every request resends the whole retained history, and the backend keeps the model's state for recent prompts so it only has to read what is new since the last turn. On a large model that is the difference between a reply starting in a couple of seconds and one that waits while the entire conversation is read again — reading a prompt is far slower than writing a reply.
+
+That cache lives in the backend's memory, so it is lost when the backend stops. The first turn after starting a chat reads the whole stored conversation, and every turn after it is fast.
+
+`prompt_cache` on the `CHAT` declaration caps how much memory it may use:
+
+```text
+CHAT
+    backend = mlx
+    model = mlx-community/Qwen3-8B-4bit
+    prompt_cache = 8GB
+```
+
+`mlx_lm.server` keeps up to ten prompts' state with **no byte limit**, and on a large model each can be gigabytes, so a long session can grow the cache until the machine swaps. `llama-server` caps it at 8 GiB on its own. Leave room for the model's weights plus the cap within the GPU's working set.
+
+Two consequences of how the cache matches prompts are worth knowing. It matches from the start of the prompt, so once a conversation outgrows `context_window` and the oldest pair is dropped, every later request starts differently and is read in full — keep `context_window` above what a conversation actually reaches rather than lowering it to save time. And requests with a different system prompt, such as the [scene image](#scene-images) extraction, share nothing with the conversation's cache.
+
 ## Conversation memory
 
 A conversation is remembered between runs. Repeat a command and it picks up where it left off:
@@ -200,11 +219,11 @@ Yasmin · qwen3-8b-q4.gguf · 8192 ctx
 ────────────────────────────────────────────────────────
 ```
 
-A resumed conversation opens on its own history, so you can scroll back through it. While a reply is generating, a spinner marks where it will appear in the log and the input line stays put — you can compose your next message, but **Enter is ignored until the reply resolves**. This is the default (non-streaming) experience.
+A resumed conversation opens on its own history, so you can scroll back through it. While a reply is generating, a spinner marks where it will appear in the log and the input line stays put — you can compose your next message, but **Enter is ignored until the reply resolves**. With streaming on, the reply's text replaces the spinner as it arrives; otherwise the reply appears once complete.
 
 Scroll the transcript with **PageUp/PageDown/↑/↓** (and the **mouse wheel** on terminals that translate it to arrow keys for full-screen apps); it follows new replies only when you're already at the bottom, so scrolling up to re-read isn't interrupted. The mouse is not captured, so **click-drag to select and copy** works exactly as in a normal terminal.
 
-The plain line-based interface is used automatically when output is piped or non-interactive, when `--stream` is set (streaming shows tokens as they arrive, which the full-screen UI does not), or when `--no-tui` is passed.
+The plain line-based interface is used automatically when output is piped or non-interactive, or when `--no-tui` is passed.
 
 ## Interactive commands
 
@@ -316,7 +335,7 @@ The [`AUDIO`](../file-format/declarations.md#audio) settings travel with the cha
 
 | Flag | Default | Description |
 |:-----|:--------|:------------|
-| `--stream` | `false` | Stream the reply token-by-token as it generates, instead of showing it once complete. Uses the line interface (not the full-screen UI). Overrides the `chat.stream` setting for the session. |
+| `--stream` | `false` | Stream the reply token-by-token as it generates, instead of showing it once complete. Overrides the `CHAT` declaration's `stream` and the `chat.stream` setting for the session. |
 | `--no-tui` | `false` | Use the plain line-based interface instead of the full-screen UI. |
 | `--new` | `false` | Start a new conversation instead of resuming the [stored one](#conversation-memory) for these inputs. |
 | `-v`, `--verbose` | `false` | Print the merged composition before compiling. |
@@ -341,7 +360,7 @@ Settings in `~/.evoke/settings.json` (`chat.executable`, `chat.host`, `chat.port
 Two presentation settings control how replies are shown:
 
 - `chat.color` (`on` / `off` / `auto`, default `auto`) — ANSI styling of speaker labels and reply emphasis. `auto` enables it only when writing to a terminal (and honors `NO_COLOR`). Set with `evoke settings set chat.color <on|off|auto>`.
-- `chat.stream` (`on` / `off` / `auto`, default off) — stream the reply as it generates, versus rendering it once complete. The `--stream` flag overrides this per session. Set with `evoke settings set chat.stream <on|off|auto>`.
+- `chat.stream` (`on` / `off` / `auto`, default off) — stream the reply as it generates, versus rendering it once complete. A `stream` setting on the `CHAT` declaration overrides it, and the `--stream` flag overrides both. Set with `evoke settings set chat.stream <on|off|auto>`.
 
 ## Example session
 

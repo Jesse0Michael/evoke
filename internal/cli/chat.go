@@ -216,22 +216,25 @@ func Chat(args []string, verbose bool) int {
 	}
 	st := newChatStyle(os.Stdout, colorPref)
 
-	// Streaming defaults off (reply is rendered once complete); a persisted
-	// setting sets the default, and an explicit --stream flag overrides it.
+	// Streaming defaults off (reply is rendered once complete). Most specific
+	// wins: an explicit --stream flag, then the CHAT declaration, then the
+	// persisted local setting.
 	stream := false
 	if settings != nil && settings.Chat != nil && settings.Chat.Stream != nil {
 		stream = *settings.Chat.Stream
+	}
+	if plan.Stream != nil {
+		stream = *plan.Stream
 	}
 	if flagPassed(fs, "stream") {
 		stream = *streamFlag
 	}
 
-	// The full-screen UI needs an interactive terminal, and its spinner-then-block
-	// presentation only fits the non-streaming path; streaming or a non-TTY (pipe,
-	// test) falls back to the line-based loop.
+	// The full-screen UI needs an interactive terminal; a non-TTY (pipe, test)
+	// falls back to the line-based loop.
 	var runErr error
-	if !*noTUI && !stream && isInteractive() {
-		runErr = runChatTUI(ctx, plan, client, sess, st, verbose, backend.Done(), backend.Err, knowledgeBases, &voice)
+	if !*noTUI && isInteractive() {
+		runErr = runChatTUI(ctx, plan, client, sess, st, verbose, stream, backend.Done(), backend.Err, knowledgeBases, &voice)
 	} else {
 		runErr = runChatLoop(ctx, plan, client, sess, stream, verbose, os.Stdin, os.Stdout, backend.Done(), backend.Err, backend.DrainLog, st, knowledgeBases, backendOrigin(backend), &voice)
 	}

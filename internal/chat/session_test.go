@@ -77,6 +77,20 @@ func TestSessionBuildMessages(t *testing.T) {
 		require.Equal(t, RoleUser, req.Messages[1].Role)
 	})
 
+	t.Run("retrieved context precedes a labeled user message for one request", func(t *testing.T) {
+		sess := NewSession(budgetPlan(100000, sys))
+		sess.AddUser("7")
+		sess.SetRetrievedContext("reference material")
+
+		req, err := sess.Request()
+		require.NoError(t, err)
+		require.Equal(t, []string{sys, "reference material\n\n---\n\nThe user's message:\n\n7"}, contents(req.Messages))
+
+		again, err := sess.Request()
+		require.NoError(t, err)
+		require.Equal(t, []string{sys, "7"}, contents(again.Messages), "the context is consumed and never stored")
+	})
+
 	t.Run("irreducible prompt returns an error", func(t *testing.T) {
 		sess := NewSession(budgetPlan(50, strings.Repeat("s", 400)))
 		sess.AddUser("hello")

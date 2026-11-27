@@ -206,6 +206,55 @@ func TestCompile(t *testing.T) {
 			wantError: true,
 		},
 		{
+			name: "stream and prompt_cache compile onto the plan",
+			comp: chatComposition(map[string]string{"model": "mlx-community/Qwen3-8B-4bit", "backend": "mlx", "stream": "on", "prompt_cache": "8GB"}, nil),
+			trusted: func(t *testing.T) TrustedConfig {
+				return TrustedConfig{ModelDirs: []string{mlxModelsDir(t)}}
+			},
+			check: func(t *testing.T, p *Plan) {
+				require.Equal(t, new(true), p.Stream)
+				require.Equal(t, int64(8_000_000_000), p.Runtime.PromptCacheBytes)
+				require.Empty(t, p.Diagnostics)
+			},
+		},
+		{
+			name: "prompt_cache accepts a plain byte count and a fractional unit",
+			comp: chatComposition(map[string]string{"model": "roleplay-12b.gguf", "prompt_cache": "1.5 gb"}, nil),
+			trusted: func(t *testing.T) TrustedConfig {
+				return TrustedConfig{ModelDirs: []string{modelsDir(t, "roleplay-12b.gguf")}}
+			},
+			check: func(t *testing.T, p *Plan) {
+				require.Equal(t, int64(1_500_000_000), p.Runtime.PromptCacheBytes)
+			},
+		},
+		{
+			name: "stream and prompt_cache unset leave the defaults",
+			comp: chatComposition(map[string]string{"model": "roleplay-12b.gguf"}, nil),
+			trusted: func(t *testing.T) TrustedConfig {
+				return TrustedConfig{ModelDirs: []string{modelsDir(t, "roleplay-12b.gguf")}}
+			},
+			check: func(t *testing.T, p *Plan) {
+				require.Nil(t, p.Stream)
+				require.Zero(t, p.Runtime.PromptCacheBytes)
+			},
+		},
+		{
+			name: "invalid prompt_cache unit",
+			comp: chatComposition(map[string]string{"model": "roleplay-12b.gguf", "prompt_cache": "8TB"}, nil),
+			trusted: func(t *testing.T) TrustedConfig {
+				return TrustedConfig{ModelDirs: []string{modelsDir(t, "roleplay-12b.gguf")}}
+			},
+			wantError: true,
+		},
+		{
+			name: "invalid stream value",
+			comp: chatComposition(map[string]string{"model": "roleplay-12b.gguf", "stream": "fast"}, nil),
+			trusted: func(t *testing.T) TrustedConfig {
+				return TrustedConfig{ModelDirs: []string{modelsDir(t, "roleplay-12b.gguf")}}
+			},
+			wantError: true,
+		},
+		{
 			name: "unsupported backend driver",
 			comp: chatComposition(map[string]string{"model": "roleplay-12b.gguf", "backend": "vllm"}, nil),
 			trusted: func(t *testing.T) TrustedConfig {

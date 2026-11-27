@@ -124,6 +124,36 @@ func TestPlanCommandArgs(t *testing.T) {
 			},
 		},
 		{
+			name: "llama.cpp carries the prompt cache cap in MiB, rounded up",
+			plan: &Plan{
+				Backend:   backendLlamaCpp,
+				ModelPath: "/models/roleplay.gguf",
+				Runtime:   RuntimeSpec{Host: "127.0.0.1", Port: 8080, ContextWindow: 8192, GPULayers: 99, PromptCacheBytes: 8_000_000_000},
+			},
+			want: []string{
+				"--model", "/models/roleplay.gguf",
+				"--host", "127.0.0.1",
+				"--port", "8080",
+				"--ctx-size", "8192",
+				"-ngl", "99",
+				"--cache-ram", "7630",
+			},
+		},
+		{
+			name: "mlx carries the prompt cache cap in bytes",
+			plan: &Plan{
+				Backend:   backendMLX,
+				ModelPath: "mlx-community/Qwen3-8B-4bit",
+				Runtime:   RuntimeSpec{Host: "127.0.0.1", Port: 8080, PromptCacheBytes: 8_000_000_000},
+			},
+			want: []string{
+				"--model", "mlx-community/Qwen3-8B-4bit",
+				"--host", "127.0.0.1",
+				"--port", "8080",
+				"--prompt-cache-bytes", "8000000000",
+			},
+		},
+		{
 			name: "unknown backend produces no command",
 			plan: &Plan{Backend: "nope"},
 			want: nil,

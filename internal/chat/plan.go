@@ -71,6 +71,9 @@ type RuntimeSpec struct {
 	Port          int
 	ContextWindow int
 	GPULayers     int
+	// PromptCacheBytes caps the backend's in-memory prompt cache. 0 leaves the
+	// runtime's default, which for mlx_lm.server is unbounded.
+	PromptCacheBytes int64
 }
 
 // Sampling holds per-response generation settings. Optional values are nil when
@@ -114,9 +117,12 @@ type Plan struct {
 	Sampling     Sampling
 	History      HistoryPolicy
 	Knowledge    []knowledge.Config // RAG knowledge bases from KNOWLEDGE declarations
-	Display      Display
-	Sources      []string
-	Diagnostics  []string
+	// Stream shows a reply as it generates. nil leaves the choice to local
+	// settings and the command line.
+	Stream      *bool
+	Display     Display
+	Sources     []string
+	Diagnostics []string
 }
 
 // Display holds human-facing metadata for the interactive session.
@@ -197,6 +203,10 @@ func Compile(comp *evoke.Composition, trusted TrustedConfig) (*Plan, error) {
 		ContextWindow: s.intDefault("context_window", defaultContextWindow, fail),
 		GPULayers:     s.intDefault("gpu_layers", defaultGPULayers, fail),
 	}
+	if size := s.size("prompt_cache", fail); size != nil {
+		plan.Runtime.PromptCacheBytes = *size
+	}
+	plan.Stream = s.boolean("stream", fail)
 
 	// Settings the chosen runtime has no equivalent for are reported rather than
 	// silently dropped, since one portable file may carry settings aimed at
@@ -466,6 +476,30 @@ func (r *settingsReader) int(key string, fail func(string, ...any)) *int {
 		fail("invalid %s %q: must be an integer", key, raw)
 		return nil
 	}
+	return &v
+}
+
+// byteUnits are decimal, matching the sizes mlx_lm.server itself accepts.
+var byteUnits = map[string]int64{"": 1, "B": 1, "KB": 1e3, "K": 1e3, "MB": 1e6, "M": 1e6, "GB": 1e9, "G": 1e9}
+
+// size reads a byte count written as a plain number or with a unit ("8GB",
+// "512MB").
+func (r *settingsReader) size(key string, fail func(string, ...any)) *int64 {
+	raw := strings.ToUpper(strings.ReplaceAll(r.str(key), " ", ""))
+	if raw == "" {
+		return nil
+	}
+	split := strings.IndexFunc(raw, func(c rune) bool { return (c < '0' || c > '9') && c != '.' })
+	if split < 0 {
+		split = len(raw)
+	}
+	n, err := strconv.ParseFloat(raw[:split], 64)
+	unit, known := byteUnits[raw[split:]]
+	if err != nil || !known || n <= 0 {
+		fail("invalid %s %q: must be a size such as 8GB or 512MB", key, r.m[key])
+		return nil
+	}
+	v := int64(n * float64(unit))
 	return &v
 }
 

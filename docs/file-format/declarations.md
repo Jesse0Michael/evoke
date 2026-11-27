@@ -294,9 +294,9 @@ Interactive-chat configuration consumed by [`evoke chat`](../cli/chat.md). **Sin
     Stay in character at all times.
 ```
 
-**Settings:** `backend` (`llama.cpp` or `mlx`), `model`, `context_window`, `gpu_layers`, `max_output_tokens`, `safety_margin`, `min_recent_turns`, `temperature`, `top_p`, `repeat_penalty`, `seed`, `stop`, `thinking`.
+**Settings:** `backend` (`llama.cpp` or `mlx`), `model`, `context_window`, `gpu_layers`, `max_output_tokens`, `safety_margin`, `min_recent_turns`, `temperature`, `top_p`, `repeat_penalty`, `seed`, `stop`, `thinking`, `stream`, `prompt_cache`.
 
-`model` names a model — like a `checkpoint` in `IMAGE` — resolved against the model directories in trusted local settings, so a `.evoke` file names the model, not a machine path, and stays portable. For `llama.cpp` it is a GGUF file name; for `mlx` it is a model directory or a Hugging Face repo id. Evoke launches and manages the backend process for the session. `thinking = off` disables a reasoning model's chain of thought per request, which matters because a reasoning model can spend the whole `max_output_tokens` budget thinking and return no answer. `gpu_layers` has no effect on `mlx`, which reports it as ignored. See [`evoke chat`](../cli/chat.md) for how a model resolves and how the backend is acquired.
+`model` names a model — like a `checkpoint` in `IMAGE` — resolved against the model directories in trusted local settings, so a `.evoke` file names the model, not a machine path, and stays portable. For `llama.cpp` it is a GGUF file name; for `mlx` it is a model directory or a Hugging Face repo id. Evoke launches and manages the backend process for the session. `thinking = off` disables a reasoning model's chain of thought per request, which matters because a reasoning model can spend the whole `max_output_tokens` budget thinking and return no answer. `gpu_layers` has no effect on `mlx`, which reports it as ignored. `stream = on` shows each reply as it generates rather than once complete. `prompt_cache` caps the memory the backend spends remembering recent prompts (`8GB`, `512MB`); `mlx` sets no cap of its own, so a long session on a large model can otherwise grow it past what the machine has. See [`evoke chat`](../cli/chat.md) for how a model resolves and how the backend is acquired.
 
 ### KNOWLEDGE
 

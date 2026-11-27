@@ -17,14 +17,14 @@ import (
 )
 
 // runChatTUI drives the interactive conversation as a full-screen terminal UI:
-// a pinned header, a scrolling transcript, and a pinned input line. The character's reply is
-// generated non-streaming — a spinner marks where it will land in the log while
-// the input line stays put — and Enter is ignored while a reply is in flight, so
-// the next message can be composed but not submitted until the current one
-// resolves. It is used only on an interactive terminal; piped or non-interactive
+// a pinned header, a scrolling transcript, and a pinned input line. A spinner
+// marks where the character's reply will land in the log — replaced by the text
+// as it arrives when streaming — while the input line stays put, and Enter is
+// ignored while a reply is in flight, so the next message can be composed but
+// not submitted until the current one resolves. It is used only on an interactive terminal; piped or non-interactive
 // runs use runChatLoop instead.
-func runChatTUI(ctx context.Context, plan *chat.Plan, client chatBackend, sess *chat.Session, st chatStyle, verbose bool, backendDone <-chan struct{}, backendErr func() error, knowledgeBases []*knowledge.Base, voice *chatVoice) error {
-	m := newChatTUIModel(ctx, plan, client, sess, st, verbose, backendDone, backendErr, knowledgeBases, voice)
+func runChatTUI(ctx context.Context, plan *chat.Plan, client chatBackend, sess *chat.Session, st chatStyle, verbose, stream bool, backendDone <-chan struct{}, backendErr func() error, knowledgeBases []*knowledge.Base, voice *chatVoice) error {
+	m := newChatTUIModel(ctx, plan, client, sess, st, verbose, stream, backendDone, backendErr, knowledgeBases, voice)
 	// Deliberately do NOT capture the mouse: mouse reporting would steal native
 	// click-drag text selection. Most terminals translate the wheel into ↑/↓ keys
 	// for an alt-screen app when the mouse isn't captured, so the viewport still
@@ -59,6 +59,7 @@ type chatTUIModel struct {
 	sess           *chat.Session
 	st             chatStyle
 	verbose        bool
+	stream         bool
 	backendDone    <-chan struct{}
 	backendErr     func() error
 	knowledgeBases []*knowledge.Base
@@ -70,6 +71,7 @@ type chatTUIModel struct {
 	spinner  spinner.Model
 
 	transcript []string // rendered message blocks, newest last
+	partial    string   // the streamed reply so far; empty until its first token
 	busy       bool     // a reply is in flight; Enter is gated until it resolves
 	ready      bool     // first WindowSizeMsg received (layout known)
 	exitErr    error    // non-nil to surface an error after the program exits
@@ -91,6 +93,13 @@ type replyMsg struct {
 	reply string
 	usage chat.Usage
 	err   error
+}
+
+// streamDeltaMsg carries one streamed fragment of the reply in flight. next is
+// the channel the rest of the reply arrives on, ending with a replyMsg.
+type streamDeltaMsg struct {
+	delta string
+	next  <-chan tea.Msg
 }
 
 // imageMsg carries the result of a scene image generation back into the update
@@ -117,7 +126,7 @@ type voiceMsg struct{ err error }
 // backendDeadMsg signals the backend exited unexpectedly.
 type backendDeadMsg struct{}
 
-func newChatTUIModel(ctx context.Context, plan *chat.Plan, client chatBackend, sess *chat.Session, st chatStyle, verbose bool, backendDone <-chan struct{}, backendErr func() error, knowledgeBases []*knowledge.Base, voice *chatVoice) chatTUIModel {
+func newChatTUIModel(ctx context.Context, plan *chat.Plan, client chatBackend, sess *chat.Session, st chatStyle, verbose, stream bool, backendDone <-chan struct{}, backendErr func() error, knowledgeBases []*knowledge.Base, voice *chatVoice) chatTUIModel {
 	ti := textinput.New()
 	ti.Prompt = "> "
 	ti.Placeholder = "type a message"
@@ -132,6 +141,7 @@ func newChatTUIModel(ctx context.Context, plan *chat.Plan, client chatBackend, s
 		client:         client,
 		st:             st,
 		verbose:        verbose,
+		stream:         stream,
 		backendDone:    backendDone,
 		backendErr:     backendErr,
 		knowledgeBases: knowledgeBases,
@@ -227,8 +237,14 @@ func (m chatTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshViewport() // redraw the in-log thinking indicator with the new frame
 		return m, cmd
 
+	case streamDeltaMsg:
+		m.partial += msg.delta
+		m.refreshViewport()
+		return m, awaitStream(msg.next)
+
 	case replyMsg:
 		m.busy = false
+		m.partial = ""
 		switch {
 		case msg.err != nil && m.ctx.Err() != nil:
 			// The session was cancelled mid-generation; exit cleanly.
@@ -420,17 +436,35 @@ func (m *chatTUIModel) save() {
 }
 
 // replyCmd builds the request from the current session and returns a command
-// that performs the (non-streaming) completion and reports the result.
+// that performs the completion and reports the result. When streaming, each
+// fragment arrives as a streamDeltaMsg before the final replyMsg.
 func (m chatTUIModel) replyCmd() tea.Cmd {
 	req, err := m.sess.Request()
 	if err != nil {
 		return func() tea.Msg { return replyMsg{err: err} }
 	}
 	ctx, client := m.ctx, m.client
-	return func() tea.Msg {
-		reply, usage, err := client.Complete(ctx, req)
-		return replyMsg{reply: reply, usage: usage, err: err}
+	if !m.stream {
+		return func() tea.Msg {
+			reply, usage, err := client.Complete(ctx, req)
+			return replyMsg{reply: reply, usage: usage, err: err}
+		}
 	}
+	return func() tea.Msg {
+		ch := make(chan tea.Msg, 64)
+		go func() {
+			reply, usage, err := client.Stream(ctx, req, func(delta string) {
+				ch <- streamDeltaMsg{delta: delta, next: ch}
+			})
+			ch <- replyMsg{reply: reply, usage: usage, err: err}
+		}()
+		return <-ch
+	}
+}
+
+// awaitStream waits for the next message of a streaming reply.
+func awaitStream(ch <-chan tea.Msg) tea.Cmd {
+	return func() tea.Msg { return <-ch }
 }
 
 // imageCmd generates one image from a reply, or nil when there is nothing to
@@ -501,8 +535,8 @@ func (m *chatTUIModel) retrieveContext(query string) {
 }
 
 // refreshViewport re-renders the transcript into the viewport, wrapping to its
-// width. While a reply is in flight it appends a thinking indicator as the last
-// line — the same "<Name>: " prefix the reply will use — so the spinner sits
+// width. While a reply is in flight it appends the streamed text so far, or a
+// thinking indicator before any arrives, as the last line — the same "<Name>: " prefix the reply will use — so the spinner sits
 // exactly where the response will appear and is replaced by it in place. It
 // follows to the bottom only when the user was already there, so scrolling up to
 // read history isn't yanked back down.
@@ -525,6 +559,9 @@ func (m *chatTUIModel) refreshViewport() {
 // thinkingBlock is the transient in-log placeholder shown while the character's
 // reply generates; it shares the reply's speaker prefix so the reply supplants it.
 func (m chatTUIModel) thinkingBlock() string {
+	if m.partial != "" {
+		return m.renderAssistant(m.partial)
+	}
 	return m.st.character(m.plan.Display.CharacterName) + ": " + m.spinner.View()
 }
 

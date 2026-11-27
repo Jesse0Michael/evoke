@@ -15,7 +15,7 @@ import (
 func newTestTUIModel(fb *fakeBackend, opening string) chatTUIModel {
 	plan := testChatPlan()
 	plan.Opening = opening
-	return newChatTUIModel(context.Background(), plan, fb, chat.NewSession(plan), chatStyle{}, false, nil, nil, nil, &chatVoice{})
+	return newChatTUIModel(context.Background(), plan, fb, chat.NewSession(plan), chatStyle{}, false, false, nil, nil, nil, &chatVoice{})
 }
 
 // newTestTUIMemoryModel builds a model over a session with a stored transcript,
@@ -39,7 +39,7 @@ func newTestTUIMemoryModel(t *testing.T, fb *fakeBackend, opening string, stored
 
 	sess := chat.NewSession(plan)
 	require.NoError(t, sess.Remember(path, []string{"haley"}, true))
-	return newChatTUIModel(context.Background(), plan, fb, sess, chatStyle{}, false, nil, nil, nil, &chatVoice{})
+	return newChatTUIModel(context.Background(), plan, fb, sess, chatStyle{}, false, false, nil, nil, nil, &chatVoice{})
 }
 
 // resolveReply runs the pending reply command synchronously (fakeBackend is
@@ -156,18 +156,46 @@ func TestChatTUIEnterGatedWhileBusy(t *testing.T) {
 }
 
 func TestChatTUISubmitAndReply(t *testing.T) {
-	fb := &fakeBackend{replies: []string{"nice to meet you"}}
-	m := newTestTUIModel(fb, "")
+	tests := []struct {
+		name   string
+		stream bool
+		// wantPartial is the in-flight reply block shown before the reply
+		// completes; empty when the reply arrives in one piece.
+		wantPartial string
+	}{
+		{name: "complete reply", stream: false},
+		{name: "streamed reply shows text in flight", stream: true, wantPartial: "Yasmin: nice to meet you"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fb := &fakeBackend{replies: []string{"nice to meet you"}}
+			m := newTestTUIModel(fb, "")
+			m.stream = tt.stream
 
-	m, _ = enter(t, m, "hello")
+			m, cmd := enter(t, m, "hello")
+			require.NotNil(t, cmd)
+			require.True(t, m.busy, "submitting a message starts a reply")
+			require.Empty(t, m.input.Value(), "input is cleared on submit")
+			require.Contains(t, strings.Join(m.transcript, "\n"), "You: hello")
 
-	require.True(t, m.busy, "submitting a message starts a reply")
-	require.Empty(t, m.input.Value(), "input is cleared on submit")
-	require.Contains(t, strings.Join(m.transcript, "\n"), "You: hello")
+			var partial string
+			msg := m.replyCmd()()
+			for {
+				model, next := m.Update(msg)
+				m = model.(chatTUIModel)
+				if _, done := msg.(replyMsg); done {
+					break
+				}
+				partial = m.thinkingBlock()
+				msg = next()
+			}
 
-	m = resolveReply(t, m)
-	require.False(t, m.busy)
-	require.Contains(t, strings.Join(m.transcript, "\n"), "Yasmin: nice to meet you")
+			require.Equal(t, tt.wantPartial, partial)
+			require.False(t, m.busy)
+			require.Empty(t, m.partial, "the in-flight text is cleared once the reply lands")
+			require.Contains(t, strings.Join(m.transcript, "\n"), "Yasmin: nice to meet you")
+		})
+	}
 }
 
 func TestChatTUIResetReplaysOpening(t *testing.T) {

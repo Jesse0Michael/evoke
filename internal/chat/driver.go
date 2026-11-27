@@ -57,13 +57,20 @@ var drivers = map[string]driver{
 	backendLlamaCpp: {
 		executable: "llama-server",
 		launchArgs: func(p *Plan) []string {
-			return []string{
+			args := []string{
 				"--model", p.ModelPath,
 				"--host", p.Runtime.Host,
 				"--port", strconv.Itoa(p.Runtime.Port),
 				"--ctx-size", strconv.Itoa(p.Runtime.ContextWindow),
 				"-ngl", strconv.Itoa(p.Runtime.GPULayers),
 			}
+			// --cache-ram takes MiB; rounding up keeps a small cap from becoming 0,
+			// which llama-server reads as "disable the cache".
+			if p.Runtime.PromptCacheBytes > 0 {
+				mib := (p.Runtime.PromptCacheBytes + 1<<20 - 1) >> 20
+				args = append(args, "--cache-ram", strconv.FormatInt(mib, 10))
+			}
+			return args
 		},
 		resolveModel: resolveGGUFPath,
 		validateModel: func(p *Plan) error {
@@ -82,11 +89,17 @@ var drivers = map[string]driver{
 		// unified memory and takes no context cap, so context_window stays a
 		// purely Evoke-side history budget rather than a launch argument.
 		launchArgs: func(p *Plan) []string {
-			return []string{
+			args := []string{
 				"--model", p.ModelPath,
 				"--host", p.Runtime.Host,
 				"--port", strconv.Itoa(p.Runtime.Port),
 			}
+			// Its prompt cache keeps up to ten conversations' KV state with no byte
+			// limit, so a long session can grow it past unified memory.
+			if p.Runtime.PromptCacheBytes > 0 {
+				args = append(args, "--prompt-cache-bytes", strconv.FormatInt(p.Runtime.PromptCacheBytes, 10))
+			}
+			return args
 		},
 		resolveModel: resolveMLXModel,
 		validateModel: func(p *Plan) error {

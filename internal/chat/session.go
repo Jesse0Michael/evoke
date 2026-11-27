@@ -44,6 +44,12 @@ type Session struct {
 	voiceOn bool
 }
 
+// userMessageLabel separates retrieved context from the user's own words. A
+// short reply placed straight after the material reads as part of it: a roster
+// pick of "7" behind a block of character notes was taken for a character
+// description, and the chosen character was then played as an NPC.
+const userMessageLabel = "\n\n---\n\nThe user's message:\n\n"
+
 // NewSession creates a session seeded with the compiled system prompt.
 func NewSession(plan *Plan) *Session {
 	return &Session{
@@ -240,7 +246,7 @@ func (s *Session) buildMessages() ([]Message, error) {
 		if s.retrievedContext != "" && len(msgs) > 1 {
 			last := &msgs[len(msgs)-1]
 			if last.Role == RoleUser {
-				last.Content = s.retrievedContext + "\n\n" + last.Content
+				last.Content = s.retrievedContext + userMessageLabel + last.Content
 			}
 		}
 		return msgs
