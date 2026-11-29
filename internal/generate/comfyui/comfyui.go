@@ -1004,6 +1004,8 @@ var architectureDefaults = map[string]promptData{
 		ClipType:    "stable_diffusion",
 		Vae:         "qwen_image_vae.safetensors",
 		WeightDtype: "default",
+		NagAlpha:    0.5,
+		NagTau:      1.5,
 		Sampler: sampler{
 			Steps:       30,
 			CFG:         4.0,
@@ -1029,6 +1031,51 @@ var architectureDefaults = map[string]promptData{
 			CFG:         2.5,
 			SamplerName: "er_sde",
 			Scheduler:   "simple",
+			Denoise:     1.0,
+			Width:       1216,
+			Height:      832,
+		},
+	},
+	// Z-Image Turbo, the 8-step distill. The text encoder is the same Qwen3-4B
+	// file FLUX.2 Klein 4B uses, and ComfyUI picks which encoder to build from
+	// clip_type alone: anything but flux/flux2 builds Z-Image's. The
+	// undistilled Z-Image base wants ~30 steps and cfg 4.
+	"zimage": {
+		Upscale:     upscale{SeamFix: "None"},
+		Unet:        "z_image_turbo_bf16.safetensors",
+		Clip:        "qwen_3_4b.safetensors",
+		ClipType:    "lumina2",
+		Vae:         "ae.safetensors",
+		WeightDtype: "default",
+		Sampler: sampler{
+			Steps:       8,
+			CFG:         1.0,
+			SamplerName: "res_multistep",
+			Scheduler:   "simple",
+			Denoise:     1.0,
+			Width:       1216,
+			Height:      832,
+		},
+	},
+	// FLUX.2 Klein 4B, the 4-step distill. Klein 9B pairs with the Qwen3-8B
+	// encoder instead, and the undistilled base models want ~20 steps and cfg
+	// 5. clip_type must stay flux2: with any other type the 4B encoder file
+	// loads as Z-Image's encoder. Scheduler "flux2" is the template's
+	// resolution-aware schedule rather than a KSampler scheduler name.
+	"flux2": {
+		Upscale:     upscale{SeamFix: "None"},
+		Unet:        "flux-2-klein-4b.safetensors",
+		Clip:        "qwen_3_4b.safetensors",
+		ClipType:    "flux2",
+		Vae:         "flux2-vae.safetensors",
+		WeightDtype: "default",
+		NagAlpha:    0.5,
+		NagTau:      1.5,
+		Sampler: sampler{
+			Steps:       4,
+			CFG:         1.0,
+			SamplerName: "euler",
+			Scheduler:   "flux2",
 			Denoise:     1.0,
 			Width:       1216,
 			Height:      832,

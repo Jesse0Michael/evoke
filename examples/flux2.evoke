@@ -1,0 +1,16 @@
+TAGS
+    pipeline, flux2
+
+IMAGE
+    base = flux2
+    unet = flux-2-klein-4b.safetensors
+    steps = 4
+    cfg = 1
+    sampler_name = euler
+    scheduler = flux2
+    width = 1216
+    height = 832
+    nag_scale = 5.0
+
+!IMAGE
+    worst quality, bad anatomy, watermark, jpeg artifact

@@ -52,10 +52,12 @@ var imageTemplatePasses = map[string]struct {
 	detailers []string
 	refine    bool
 }{
-	"sdxl":  {detailers: []string{"eye", "face", "hand", "lower_body", "upper_body"}},
-	"anima": {detailers: []string{"eye", "face", "hand", "lower_body", "upper_body"}},
-	"moss":  {detailers: []string{"eye", "face", "hand", "lower_body", "upper_body"}},
-	"krea2": {detailers: []string{"face"}, refine: true},
+	"sdxl":   {detailers: []string{"eye", "face", "hand", "lower_body", "upper_body"}},
+	"anima":  {detailers: []string{"eye", "face", "hand", "lower_body", "upper_body"}},
+	"moss":   {detailers: []string{"eye", "face", "hand", "lower_body", "upper_body"}},
+	"krea2":  {detailers: []string{"face"}, refine: true},
+	"zimage": {detailers: []string{"eye", "face", "hand", "lower_body", "upper_body"}},
+	"flux2":  {detailers: []string{"eye", "face", "hand", "lower_body", "upper_body"}},
 }
 
 // TestMetadataRoundTrip renders each architecture and reads the result back
@@ -166,6 +168,51 @@ func TestMetadataRoundTrip(t *testing.T) {
 				require.Equal(t, want.NoiseMaskFeather, d.NoiseMaskFeather, "detailer %s", d.Name)
 			}
 			require.Equal(t, passes.detailers, names)
+		})
+	}
+}
+
+// TestCustomSamplerRoundTrip renders the flux2 template under each kind of
+// schedule it can sample on and reads the base pass back. Its settings are
+// spread across the nodes the sampler links to, and Flux2Scheduler has no
+// denoise input, so what the record says depends on which schedule ran.
+func TestCustomSamplerRoundTrip(t *testing.T) {
+	tests := []struct {
+		name      string
+		scheduler string
+		expected  Metadata
+	}{
+		{
+			name:      "flux2 schedule samples the whole schedule",
+			scheduler: "flux2",
+			expected:  Metadata{Sampler: "test-sampler", Scheduler: "flux2", Steps: 6, CFG: 2.5, Denoise: 1},
+		},
+		{
+			name:      "stock scheduler keeps its denoise",
+			scheduler: "simple",
+			expected:  Metadata{Sampler: "test-sampler", Scheduler: "simple", Steps: 6, CFG: 2.5, Denoise: 0.6},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := fullComposition()
+			doc.Images[0].Settings = map[string]string{
+				"steps": "6", "cfg": "2.5", "sampler_name": "test-sampler",
+				"scheduler": tt.scheduler, "denoise": "0.6",
+			}
+			base, raw, err := resolveBase(KindImage, "flux2")
+			require.NoError(t, err)
+			data, _ := renderPromptData(doc, KindImage, base)
+			applyDefaults(&data, defaultsFor(base))
+			payload, err := renderTemplate(data, "Test Character", doc.Sources, false, raw)
+			require.NoError(t, err)
+
+			var m Metadata
+			parseWorkflow(string(payload), &m)
+
+			require.NotZero(t, m.Seed)
+			got := Metadata{Sampler: m.Sampler, Scheduler: m.Scheduler, Steps: m.Steps, CFG: m.CFG, Denoise: m.Denoise}
+			require.Equal(t, tt.expected, got)
 		})
 	}
 }

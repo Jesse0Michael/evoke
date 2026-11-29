@@ -1,0 +1,12 @@
+TAGS
+    pipeline, zimage
+
+IMAGE
+    base = zimage
+    unet = z_image_turbo_bf16.safetensors
+    steps = 8
+    cfg = 1
+    sampler_name = res_multistep
+    scheduler = simple
+    width = 1216
+    height = 832

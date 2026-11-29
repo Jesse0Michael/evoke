@@ -110,6 +110,8 @@ IMAGE
 | `sdxl` | SDXL / Illustrious, one checkpoint via `CheckpointLoaderSimple` | The default when no `base` is set. Reads `checkpoint`. `euler_ancestral`/`karras`, cfg 4, 40 steps, 1216x832. |
 | `anima` | [Anima](https://huggingface.co/circlestone-labs/Anima), a Qwen-Image derivative loaded as three files | Comfy-Org's `image_anima_base_v1` reference graph. Reads `unet`, `clip`, `clip_type`, `vae`, `weight_dtype`, and `shift` instead of `checkpoint`. `euler`/`simple`, cfg 4, 30 steps. |
 | `moss` | [MOSS-Image](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT), a 5B DiT with a Qwen3.5 text encoder and the FLUX.2 VAE, loaded as three files | Comfy-Org's `image_moss_image_t2i` reference graph, minus the prompt enhancer. Reads `unet`, `clip`, `clip_type`, `vae`, `weight_dtype`, and `shift`. `er_sde`/`simple`, cfg 2.5, 25 steps (SFT); the undistilled Base wants 50 steps, cfg 3, `euler`. Width and height must be multiples of 16. |
+| `zimage` | [Z-Image](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo), a 6B DiT with a Qwen3-4B text encoder and the FLUX.1 VAE, loaded as three files | Comfy-Org's `image_z_image_turbo` reference graph. Reads `unet`, `clip`, `clip_type`, `vae`, `weight_dtype`, and `shift`. `res_multistep`/`simple`, cfg 1, 8 steps (Turbo); the undistilled Z-Image base wants ~30 steps and cfg 4. Width and height must be multiples of 16. |
+| `flux2` | [FLUX.2 Klein](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B), a 4B or 9B DiT with a Qwen3 text encoder and the FLUX.2 VAE, loaded as three files | Comfy-Org's `image_flux2_klein_text_to_image` reference graph. Reads `unet`, `clip`, `clip_type`, `vae`, `weight_dtype`, and `nag_scale`. `euler`/`flux2`, cfg 1, 4 steps (distilled); the undistilled base models want ~20 steps and cfg 5. Width and height must be multiples of 16. |
 
 There is no flag for this. The pipeline file that supplies the checkpoint or the unet is what makes a composition SDXL or Anima, so switching architecture means composing a different pipeline file — and a flag could only ever contradict what that file already says:
 
@@ -123,7 +125,7 @@ A base no template implements is an error that lists what is available:
 
 ```console
 $ evoke image sumi flux-pipeline
-evoke image: unknown IMAGE base "flux" (available: anima, krea2, moss, sdxl)
+evoke image: unknown IMAGE base "flux" (available: anima, flux2, krea2, moss, sdxl, zimage)
 ```
 
 Base names are matched without regard to case or surrounding whitespace.
@@ -153,7 +155,7 @@ Anima's model config already samples at **shift 3.0**, so the `shift` setting is
 
 ### Negative guidance at low CFG
 
-`anima` can insert a `NAGuidance` node between the model chain and the sampler. It is off until `nag_scale` is set, so the default graph matches the reference exactly:
+`anima` and `flux2` can insert a `NAGuidance` node between the model chain and the sampler. It is off until `nag_scale` is set, so the default graph matches the reference exactly:
 
 ```text
 IMAGE
@@ -169,6 +171,10 @@ This matters only on the turbo path. At cfg 1 there is no classifier-free guidan
 `anima` requires three model files that are not part of a stock ComfyUI install — `anima-base-v1.0.safetensors` in `models/diffusion_models`, `qwen_3_06b_base.safetensors` in `models/text_encoders`, and `qwen_image_vae.safetensors` in `models/vae`.
 
 `moss` requires `moss_image_sft_int8_convrot.safetensors` (or the Base equivalent) in `models/diffusion_models`, `qwen3.5_9b_int8_convrot.safetensors` in `models/text_encoders`, and `flux2-vae.safetensors` in `models/vae`, on ComfyUI 0.42.0 or later. The text encoder loads through `CLIPLoader` type `moss_image`. See [`examples/moss.evoke`](https://github.com/jesse0michael/evoke/blob/main/examples/moss.evoke).
+
+`zimage` requires `z_image_turbo_bf16.safetensors` (or a finetune of it) in `models/diffusion_models`, `qwen_3_4b.safetensors` in `models/text_encoders`, and `ae.safetensors` in `models/vae`. Its model config already samples at shift 3.0, so `shift` is an override here exactly as it is on `anima`. It has no `nag_scale`: Z-Image's transformer exposes no hook for `NAGuidance`, so at cfg 1 its negative prompt is inert. See [`examples/zimage.evoke`](https://github.com/jesse0michael/evoke/blob/main/examples/zimage.evoke).
+
+`flux2` requires `flux-2-klein-4b.safetensors` in `models/diffusion_models`, `qwen_3_4b.safetensors` in `models/text_encoders`, and `flux2-vae.safetensors` in `models/vae`. Klein 9B pairs with `qwen_3_8b_fp8mixed.safetensors` instead. Keep `clip_type = flux2`: Klein 4B and Z-Image share the same Qwen3-4B encoder file, and ComfyUI builds Z-Image's encoder from it under any other type. Its `scheduler` defaults to `flux2`, a schedule computed from the step count and the image size that no stock scheduler reproduces; naming a stock scheduler (`simple`, `beta`) samples on that one instead. `flux2` is not a valid scheduler for `IMAGE upscale` or a `DETAILER`, which sample through stock samplers. See [`examples/flux2.evoke`](https://github.com/jesse0michael/evoke/blob/main/examples/flux2.evoke).
 
 ## Batch mode
 

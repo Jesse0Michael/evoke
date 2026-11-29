@@ -37,7 +37,16 @@ const (
 	// paint template keys it prompt_pos/prompt_neg so the lookup below is the
 	// same one every other template answers.
 	classTextEncodeQwenEdit = "TextEncodeQwenImageEditPlus"
+	// A custom-sampler chain spreads one pass's settings across the nodes it
+	// links to, so the reader follows those links from the sampler node.
+	classSamplerCustomAdvanced = "SamplerCustomAdvanced"
+	classFlux2Scheduler        = "Flux2Scheduler"
+	classBasicScheduler        = "BasicScheduler"
 )
+
+// schedulerFlux2 is the scheduler setting that selects Flux2Scheduler, which
+// has no KSampler scheduler name of its own.
+const schedulerFlux2 = "flux2"
 
 // The node keys this package's templates give their sampler passes. A graph is
 // a map, so the key is the only thing that distinguishes two nodes of the same
@@ -295,6 +304,10 @@ func parseWorkflow(raw string, m *Metadata) {
 				m.Refine.Seed = unsigned(node.Inputs, "seed")
 				m.Refine.Denoise = float(node.Inputs, "denoise")
 			}
+		case classSamplerCustomAdvanced:
+			if id == nodeSampler {
+				readCustomSampler(nodes, node.Inputs, m)
+			}
 		case classLoraLoader, classLoraLoaderModelOnly:
 			if name := str(node.Inputs, "lora_name"); name != "" {
 				m.LoRAs = append(m.LoRAs, LoRA{
@@ -357,6 +370,27 @@ func parseWorkflow(raw string, m *Metadata) {
 	// Map iteration is random; both lists are displayed, so fix an order.
 	sort.Slice(m.LoRAs, func(i, j int) bool { return m.LoRAs[i].Name < m.LoRAs[j].Name })
 	sort.Slice(m.Detailers, func(i, j int) bool { return m.Detailers[i].Name < m.Detailers[j].Name })
+}
+
+// readCustomSampler reads a SamplerCustomAdvanced pass from the nodes it links
+// to: the seed from its noise, the sampler from its sampler select, the cfg
+// from its guider, and the step count and schedule from its sigmas.
+func readCustomSampler(nodes map[string]workflowNode, inputs map[string]any, m *Metadata) {
+	m.Seed = unsigned(nodes[link(inputs, "noise")].Inputs, "noise_seed")
+	m.Sampler = str(nodes[link(inputs, "sampler")].Inputs, "sampler_name")
+	m.CFG = float(nodes[link(inputs, "guider")].Inputs, "cfg")
+
+	sigmas := nodes[link(inputs, "sigmas")]
+	m.Steps = integer(sigmas.Inputs, "steps")
+	switch sigmas.ClassType {
+	case classFlux2Scheduler:
+		// It always samples the whole schedule from noise.
+		m.Scheduler = schedulerFlux2
+		m.Denoise = 1
+	case classBasicScheduler:
+		m.Scheduler = str(sigmas.Inputs, "scheduler")
+		m.Denoise = float(sigmas.Inputs, "denoise")
+	}
 }
 
 // parseEvokeChunk reads the extra_pnginfo block the CLI attaches.

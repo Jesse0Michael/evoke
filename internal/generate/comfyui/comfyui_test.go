@@ -450,9 +450,11 @@ func fullComposition() *evoke.Composition {
 			{Argument: "test-lora-qwen", Settings: map[string]string{"model": "test-lora-3.safetensors", "strength": "1.0", "base": "qwen"}},
 			{Argument: "test-lora-krea2", Settings: map[string]string{"model": "test-lora-4.safetensors", "strength": "0.9", "base": "krea2"}},
 			{Argument: "test-lora-moss", Settings: map[string]string{"model": "test-lora-5.safetensors", "strength": "0.7", "base": "moss"}},
+			{Argument: "test-lora-zimage", Settings: map[string]string{"model": "test-lora-6.safetensors", "strength": "0.75", "base": "zimage"}},
+			{Argument: "test-lora-flux2", Settings: map[string]string{"model": "test-lora-7.safetensors", "strength": "0.85", "base": "flux2"}},
 		},
 		Images: []evoke.ImageStage{
-			{Loras: []string{"test-lora-sdxl", "test-lora-anima", "test-lora-krea2", "test-lora-moss"}, Settings: map[string]string{
+			{Loras: []string{"test-lora-sdxl", "test-lora-anima", "test-lora-krea2", "test-lora-moss", "test-lora-zimage", "test-lora-flux2"}, Settings: map[string]string{
 				"shift": "3.1", "nag_scale": "5.0", "nag_alpha": "0.5", "nag_tau": "1.5",
 			}},
 			{Argument: "refine", Settings: map[string]string{
