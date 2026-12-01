@@ -15,7 +15,7 @@ func Complete(args []string) int {
 	// Shell scripts pass: evoke __complete image <words...> <current>
 	if len(args) < 2 {
 		// Complete subcommands.
-		for _, cmd := range []string{"login", "image", "edit", "paint", "chat", "audio", "inspect", "tag", "discover", "knowledge", "push", "pull", "queue", "clear", "view", "settings", "completion"} {
+		for _, cmd := range []string{"login", "image", "edit", "paint", "mesh", "chat", "audio", "inspect", "tag", "discover", "knowledge", "push", "pull", "queue", "clear", "view", "settings", "completion"} {
 			fmt.Println(cmd)
 		}
 		return 0
@@ -29,9 +29,11 @@ func Complete(args []string) int {
 	// refs); they differ only in flags.
 	switch subcmd {
 	case "image":
-		return completeInputs(current, []string{"-b", "-v", "--verbose"}, false)
+		return completeInputs(current, []string{"-b", "--out", "-v", "--verbose"}, false)
 	case "edit", "paint":
 		return completeInputs(current, []string{"-i", "--input", "-b", "-v", "--verbose"}, false)
+	case "mesh":
+		return completeInputs(current, []string{"-i", "--input", "-v", "--verbose"}, false)
 	case "chat":
 		return completeInputs(current, []string{"--stream", "--no-tui", "--new", "-v", "--verbose"}, false)
 	case "audio":

@@ -9,6 +9,7 @@ Rules for writing the _content_ of `.evoke` files. Format mechanics live in [Fil
 | `APPEARANCE`, `APPAREL`, `ENVIRONMENT`, `PROMPT`, `IMAGE`, `LORA`, `DETAILER` | §2 and §3 — §3.12 first for `ENVIRONMENT`         |
 | `CHARACTER`, `PERSONALITY`, `BACKSTORY`, `SCENARIO`, `CHAT` instructions      | §2 and §4                                         |
 | `VOICE`, `AUDIO`                                                              | §2 and §1's `VOICE` note                          |
+| `MESH`                                                                        | §1's `MESH` note — settings only, no content       |
 
 §3 and §4 give opposite advice on purpose. Applying §3's rules to a chat block, or §4's to an image block, produces confidently wrong output both times.
 
@@ -29,29 +30,34 @@ A declaration is written for the **output targets** that consume it. Rules are g
 
 Ground truth from `internal/generate/comfyui/comfyui.go`, `internal/chat/prompt.go`, and `internal/audio/plan.go`. Keep accurate if those change. A dash costs nothing — that's what makes new targets cheap.
 
-| Declaration                    | `image` (rendering)                         | `chat` (language)                       | `audio` (speech)    |
-| :----------------------------- | :------------------------------------------ | :-------------------------------------- | :------------------ |
-| `NAME`                         | output dir only — **never in the prompt**   | `"You are {name}."`                     | output file name    |
-| `CHARACTER`                    | —                                           | identity                                | —                   |
-| `PERSONALITY` / `!PERSONALITY` | —                                           | `"Personality:"` / `"Traits to avoid:"` | —                   |
-| `BACKSTORY`                    | —                                           | `"Backstory:"`                          | —                   |
-| `SCENARIO`                     | —                                           | opening turn                            | —                   |
-| `VOICE`                        | —                                           | —                                       | speaker description |
-| `APPEARANCE` / `!`             | positive / negative                         | —                                       | —                   |
-| `APPAREL` / `!`                | apparel conditioning                        | —                                       | —                   |
-| `ENVIRONMENT` / `!`            | environment conditioning                    | —                                       | —                   |
-| `PROMPT` / `!`                 | shot composition (positive / negative)      | —                                       | —                   |
-| `IMAGE` / `!`                  | sampler settings + text at prompt **front** | —                                       | —                   |
-| `LORA`                         | LoRA chain                                  | —                                       | —                   |
-| `DETAILER` / `!`               | per-region inpaint prompts                  | —                                       | —                   |
-| `CHAT`                         | —                                           | runtime, sampling, system instructions  | —                   |
-| `KNOWLEDGE`                    | —                                           | retrieval                               | —                   |
-| `AUDIO`                        | —                                           | —                                       | model and sampling  |
+| Declaration                    | `image` (rendering)                         | `chat` (language)                       | `audio` (speech)    | `mesh` (3D)  |
+| :----------------------------- | :------------------------------------------ | :-------------------------------------- | :------------------ | :----------- |
+| `NAME`                         | output dir only — **never in the prompt**   | `"You are {name}."`                     | output file name    | —            |
+| `CHARACTER`                    | —                                           | identity                                | —                   | —            |
+| `PERSONALITY` / `!PERSONALITY` | —                                           | `"Personality:"` / `"Traits to avoid:"` | —                   | —            |
+| `BACKSTORY`                    | —                                           | `"Backstory:"`                          | —                   | —            |
+| `SCENARIO`                     | —                                           | opening turn                            | —                   | —            |
+| `VOICE`                        | —                                           | —                                       | speaker description | —            |
+| `APPEARANCE` / `!`             | positive / negative                         | —                                       | —                   | —            |
+| `APPAREL` / `!`                | apparel conditioning                        | —                                       | —                   | —            |
+| `ENVIRONMENT` / `!`            | environment conditioning                    | —                                       | —                   | —            |
+| `PROMPT` / `!`                 | shot composition (positive / negative)      | —                                       | —                   | —            |
+| `IMAGE` / `!`                  | sampler settings + text at prompt **front** | —                                       | —                   | —            |
+| `LORA`                         | LoRA chain                                  | —                                       | —                   | —            |
+| `DETAILER` / `!`               | per-region inpaint prompts                  | —                                       | —                   | —            |
+| `CHAT`                         | —                                           | runtime, sampling, system instructions  | —                   | —            |
+| `KNOWLEDGE`                    | —                                           | retrieval                               | —                   | —            |
+| `AUDIO`                        | —                                           | —                                       | model and sampling  | —            |
+| `MESH`                         | —                                           | —                                       | —                   | reconstruction |
 
 - **No declaration is read by more than one target.** Every block is written for exactly one class, so it never has to satisfy two sets of contradictory rules. Expect that to change eventually — a voice target would likely read `PERSONALITY` — and a declaration that gains a second reader must then satisfy the strictest class that reads it.
 - `CHARACTER`/`PERSONALITY`/`BACKSTORY`/`SCENARIO` cost the image prompt nothing. Write them as long as the character needs.
 - Chat can't see `APPEARANCE`/`APPAREL`/`ENVIRONMENT`/`PROMPT`. Anything the character should _know_ about itself goes in `CHARACTER` or `BACKSTORY`.
 - The image prompt has no "who" block. Everything drawable about a subject — species, build, apparent age, features — goes in `APPEARANCE`.
+
+### `MESH` — the 3D target
+
+`evoke mesh` reconstructs an existing image as a textured 3D model. The model is conditioned on the image, not on text, so no content declaration reaches it and `MESH` carries settings only. Put it in a file of its own; a character file never carries one. The mesh is as good as the image it was made from, so the authoring that matters is a shot file for `evoke image`: whole subject in frame, facing the camera, arms away from the body, plain background.
 
 ### `VOICE` — the speech target
 

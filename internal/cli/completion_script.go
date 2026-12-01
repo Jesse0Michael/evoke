@@ -35,6 +35,7 @@ _evoke() {
         'image:Compose evoke files and generate images'
         'edit:Redraw an existing image through a composition'
         'paint:Alter an existing image by instruction'
+        'mesh:Reconstruct an existing image as a 3D model'
         'chat:Compose evoke files and chat with a local LLM'
         'audio:Speak a line in a composed voice'
         'inspect:List files matching a tag or show what selected files compose into'
@@ -60,6 +61,9 @@ _evoke() {
             ;;
         paint)
             _evoke_complete paint
+            ;;
+        mesh)
+            _evoke_complete mesh
             ;;
         chat)
             _evoke_complete chat
@@ -99,12 +103,12 @@ const bashCompletion = `_evoke() {
     _init_completion || return
 
     if [[ ${cword} -eq 1 ]]; then
-        COMPREPLY=($(compgen -W "login image edit paint chat audio inspect tag knowledge push pull settings completion" -- "${cur}"))
+        COMPREPLY=($(compgen -W "login image edit paint mesh chat audio inspect tag knowledge push pull settings completion" -- "${cur}"))
         return
     fi
 
     case "${words[1]}" in
-        image|edit|paint|chat|audio|inspect|tag|knowledge|pull)
+        image|edit|paint|mesh|chat|audio|inspect|tag|knowledge|pull)
             local completions
             completions=$(evoke __complete "${words[1]}" "${words[@]:2:cword-2}" "${cur}" 2>/dev/null)
             COMPREPLY=($(compgen -W "${completions}" -- "${cur}"))
@@ -123,6 +127,7 @@ complete -c evoke -n '__fish_use_subcommand' -a login -d 'Sign in to the registr
 complete -c evoke -n '__fish_use_subcommand' -a image -d 'Compose evoke files and generate images'
 complete -c evoke -n '__fish_use_subcommand' -a edit -d 'Redraw an existing image through a composition'
 complete -c evoke -n '__fish_use_subcommand' -a paint -d 'Alter an existing image by instruction'
+complete -c evoke -n '__fish_use_subcommand' -a mesh -d 'Reconstruct an existing image as a 3D model'
 complete -c evoke -n '__fish_use_subcommand' -a chat -d 'Compose evoke files and chat with a local LLM'
 complete -c evoke -n '__fish_use_subcommand' -a audio -d 'Speak a line in a composed voice'
 complete -c evoke -n '__fish_use_subcommand' -a inspect -d 'List files matching a tag or show what selected files compose into'
@@ -141,6 +146,9 @@ complete -c evoke -n '__fish_seen_subcommand_from edit' -a '(evoke __complete ed
 
 # Paint completions
 complete -c evoke -n '__fish_seen_subcommand_from paint' -a '(evoke __complete paint (commandline -cop)[3..] (commandline -ct) 2>/dev/null)'
+
+# Mesh completions
+complete -c evoke -n '__fish_seen_subcommand_from mesh' -a '(evoke __complete mesh (commandline -cop)[3..] (commandline -ct) 2>/dev/null)'
 
 # Chat completions
 complete -c evoke -n '__fish_seen_subcommand_from chat' -a '(evoke __complete chat (commandline -cop)[3..] (commandline -ct) 2>/dev/null)'

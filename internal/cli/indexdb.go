@@ -85,8 +85,16 @@ type sqliteIndex struct {
 }
 
 // openIndex opens or creates the SQLite index database at the given path.
+//
+// Several evoke processes refresh the index at once — chat starts one `evoke
+// image` per panel or shot simultaneously — so writers must wait for the lock
+// rather than fail on it. The busy timeout alone does not do that: a deferred
+// transaction that reads and then writes cannot be retried once another
+// process commits in between (WAL reports the stale snapshot as busy at once),
+// so transactions take the write lock when they begin, where the timeout
+// applies.
 func openIndex(path string) (*sqliteIndex, error) {
-	db, err := sql.Open("sqlite3", path+"?_journal_mode=WAL&_foreign_keys=ON")
+	db, err := sql.Open("sqlite3", path+"?_journal_mode=WAL&_foreign_keys=ON&_busy_timeout=10000&_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open index: %w", err)
 	}

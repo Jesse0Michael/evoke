@@ -62,6 +62,7 @@ nav:
       - evoke image: cli/image.md
       - evoke edit: cli/edit.md
       - evoke paint: cli/paint.md
+      - evoke mesh: cli/mesh.md
       - evoke chat: cli/chat.md
       - evoke audio: cli/audio.md
       - evoke knowledge: cli/knowledge.md

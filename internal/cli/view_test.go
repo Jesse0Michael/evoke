@@ -278,9 +278,9 @@ func TestViewControlsBar(t *testing.T) {
 		promptInput string
 		want        string
 	}{
-		{name: "browse", mode: modeBrowse, want: "← → navigate  c copy path    o finder  y copy image    e edit  p paint  d delete  q quit"},
-		{name: "confirming a copy", mode: modeBrowse, flashKey: "c", want: "← → navigate  c copy path ✓  o finder  y copy image    e edit  p paint  d delete  q quit"},
-		{name: "browse with debug frames", mode: modeBrowse, hasDebug: true, want: "← → navigate  t debug  c copy path    o finder  y copy image    e edit  p paint  d delete  q quit"},
+		{name: "browse", mode: modeBrowse, want: "← → navigate  c copy path    o finder  y copy image    e edit  p paint  m mesh  d delete  q quit"},
+		{name: "confirming a copy", mode: modeBrowse, flashKey: "c", want: "← → navigate  c copy path ✓  o finder  y copy image    e edit  p paint  m mesh  d delete  q quit"},
+		{name: "browse with debug frames", mode: modeBrowse, hasDebug: true, want: "← → navigate  t debug  c copy path    o finder  y copy image    e edit  p paint  m mesh  d delete  q quit"},
 		{name: "confirming a delete", mode: modeConfirmDelete, want: "any key cancel  d again to delete"},
 		{name: "stepping debug frames", mode: modeDebug, want: "← → navigate  q/esc back"},
 		{name: "entering edit inputs", mode: modePrompt, promptCmd: "edit", promptInput: `sumi ill "red coat"`, want: `edit ▸ sumi ill "red coat"`},
@@ -657,6 +657,16 @@ func TestViewEditPrompt(t *testing.T) {
 			typed:    []string{"p", "r", "e", "d", " ", "c", "o", "a", "t", "enter"},
 			wantCall: &call{cmd: "paint", source: "/out/test-image-a.png", args: []string{"red", "coat"}},
 			wantMode: modeBrowse,
+		},
+		{
+			// A mesh has nothing to type, so m runs at once instead of opening
+			// the input line.
+			name:     "m runs mesh on the selected image without a prompt",
+			typed:    []string{"m"},
+			result:   "ComfyUI accepted (status: 200 OK)\n",
+			wantCall: &call{cmd: "mesh", source: "/out/test-image-a.png"},
+			wantMode: modeBrowse,
+			wantNote: "ComfyUI accepted (status: 200 OK)",
 		},
 		{
 			// p was a third alias for "previous" before it was paint. Inside the

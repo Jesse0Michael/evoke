@@ -31,7 +31,7 @@ import (
 	evoke "github.com/jesse0michael/evoke/pkg/evoke"
 )
 
-//go:embed templates/image/*.tmpl templates/edit/*.tmpl templates/paint/*.tmpl
+//go:embed templates/image/*.tmpl templates/edit/*.tmpl templates/paint/*.tmpl templates/mesh/*.tmpl
 var templates embed.FS
 
 // DefaultBase is the architecture rendered when a composition names none.
@@ -47,6 +47,7 @@ const (
 	KindImage Kind = "image"
 	KindEdit  Kind = "edit"
 	KindPaint Kind = "paint"
+	KindMesh  Kind = "mesh"
 )
 
 // PaintBase is the architecture `paint` renders. Unlike image and edit, the
@@ -58,13 +59,21 @@ const (
 // not a reinterpretation of `base`.
 const PaintBase = "qwen"
 
+// MeshBase is the architecture `mesh` renders. It is fixed for the reason
+// PaintBase is: reconstruction is conditioned on the image alone, so the
+// architecture that generated it has no bearing on which model rebuilds it.
+const MeshBase = "trellis2"
+
 // allKinds is every template family, in the order they are documented.
-var allKinds = []Kind{KindImage, KindEdit, KindPaint}
+var allKinds = []Kind{KindImage, KindEdit, KindPaint, KindMesh}
 
 // baseFor reports which architecture a kind renders for a composition.
 func baseFor(kind Kind, doc *evoke.Composition) string {
-	if kind == KindPaint {
+	switch kind {
+	case KindPaint:
 		return PaintBase
+	case KindMesh:
+		return MeshBase
 	}
 	return compositionBase(doc)
 }
@@ -146,6 +155,7 @@ type promptData struct {
 	Upscale     upscale  `json:"upscale"`
 	Edit        edit     `json:"edit"`
 	Paint       paint    `json:"paint"`
+	Mesh        mesh     `json:"mesh"`
 	Face        detailer `json:"face"`
 	Eye         detailer `json:"eye"`
 	UpperBody   detailer `json:"upper_body"`
@@ -255,6 +265,47 @@ type paint struct {
 	Denoise     float64 `json:"denoise"`
 }
 
+// mesh is the MESH declaration: image-to-3D reconstruction. Every model it
+// loads is its own, since nothing in an image composition describes how to
+// rebuild a render as geometry.
+type mesh struct {
+	// Image is how the backend addresses the source, as Upload returned it.
+	Image string `json:"image"`
+	// Output is the save path under the meshes root, without an extension;
+	// SaveGLB appends a counter and .glb.
+	Output            string  `json:"output"`
+	Model             string  `json:"model"`
+	WeightDtype       string  `json:"weight_dtype"`
+	ClipVision        string  `json:"clip_vision"`
+	ShapeVae          string  `json:"shape_vae"`
+	TextureVae        string  `json:"texture_vae"`
+	BackgroundRemoval string  `json:"background_removal"`
+	StructureSteps    int     `json:"structure_steps"`
+	ShapeSteps        int     `json:"shape_steps"`
+	RefineSteps       int     `json:"refine_steps"`
+	TextureSteps      int     `json:"texture_steps"`
+	CFG               float64 `json:"cfg"`
+	TextureCFG        float64 `json:"texture_cfg"`
+	// Resolution is the voxel resolution the shape is upsampled to before it
+	// is decoded; it bounds how fine the surface detail can be.
+	Resolution int `json:"resolution"`
+	// Remesh is the voxel resolution of the watertight rebuild, which sets the
+	// density of the high-poly mesh the normal and occlusion maps bake from.
+	Remesh int `json:"remesh"`
+	// Faces is the decimation budget; 0 keeps every face the decoder produced.
+	// It defaults to 0 because decimation fails on MPS.
+	Faces       int `json:"faces"`
+	TextureSize int `json:"texture_size"`
+	// Unwrap is UnwrapMesh's segmenter. "pec" runs on the compute device but
+	// relies on an int64 scatter_reduce that MPS does not implement, so the
+	// default is the CPU segmenter, which runs everywhere.
+	Unwrap string `json:"unwrap"`
+	// Texture is "vertex" (colours painted onto the mesh) or "baked" (a UV
+	// unwrap and PBR texture maps). Baking is only practical where the GPU
+	// segmenter runs, which excludes MPS.
+	Texture string `json:"texture"`
+}
+
 type detailer struct {
 	Disabled         bool    `json:"disabled"`
 	Positive         string  `json:"positive"`
@@ -305,7 +356,7 @@ func New(baseURL string) *Client {
 // Generate converts the resolved Evoke document to ComfyUI prompt data,
 // applies sane defaults for missing values, renders the template, and submits to ComfyUI.
 func (c *Client) Generate(ctx context.Context, doc *evoke.Composition) (*generate.Result, error) {
-	return c.submit(ctx, doc, KindImage, "")
+	return c.submit(ctx, doc, KindImage, "", "")
 }
 
 // Edit renders the composition through the edit workflow for its architecture,
@@ -315,7 +366,7 @@ func (c *Client) Edit(ctx context.Context, doc *evoke.Composition, image string)
 	if image == "" {
 		return nil, fmt.Errorf("edit requires a source image")
 	}
-	return c.submit(ctx, doc, KindEdit, image)
+	return c.submit(ctx, doc, KindEdit, image, "")
 }
 
 // Paint renders the composition through the instruction-edit workflow, altering
@@ -324,7 +375,17 @@ func (c *Client) Paint(ctx context.Context, doc *evoke.Composition, image string
 	if image == "" {
 		return nil, fmt.Errorf("paint requires a source image")
 	}
-	return c.submit(ctx, doc, KindPaint, image)
+	return c.submit(ctx, doc, KindPaint, image, "")
+}
+
+// Mesh reconstructs image as a textured 3D model, saved as a GLB at output
+// under ComfyUI's meshes directory. Only the composition's MESH settings are
+// read: the model is conditioned on the image, not on text.
+func (c *Client) Mesh(ctx context.Context, doc *evoke.Composition, image, output string) (*generate.Result, error) {
+	if image == "" {
+		return nil, fmt.Errorf("mesh requires a source image")
+	}
+	return c.submit(ctx, doc, KindMesh, image, output)
 }
 
 // Upload copies a local image into ComfyUI's input directory and returns the
@@ -400,8 +461,9 @@ func (c *Client) Upload(ctx context.Context, path string) (string, error) {
 const uploadSubfolder = "evoke"
 
 // submit renders the composition through a kind's template for its
-// architecture and posts the workflow to ComfyUI.
-func (c *Client) submit(ctx context.Context, doc *evoke.Composition, kind Kind, image string) (*generate.Result, error) {
+// architecture and posts the workflow to ComfyUI. output is read only by the
+// mesh kind; the image kinds name their output from the composition.
+func (c *Client) submit(ctx context.Context, doc *evoke.Composition, kind Kind, image, output string) (*generate.Result, error) {
 	base, raw, err := resolveBase(kind, baseFor(kind, doc))
 	if err != nil {
 		return nil, err
@@ -410,6 +472,8 @@ func (c *Client) submit(ctx context.Context, doc *evoke.Composition, kind Kind, 
 	evokeData, skipped := renderPromptData(doc, kind, base)
 	evokeData.Edit.Image = image
 	evokeData.Paint.Image = image
+	evokeData.Mesh.Image = image
+	evokeData.Mesh.Output = meshOutput(output)
 	applyDefaults(&evokeData, defaultsFor(base))
 
 	payload, err := renderTemplate(evokeData, doc.Name, doc.Sources, c.Verbose, raw)
@@ -577,6 +641,10 @@ func renderPromptData(doc *evoke.Composition, kind Kind, base string) (promptDat
 			pd.Paint.Positive = joinComma(pd.Paint.Positive, joinAll(pt.Text.Positive))
 			pd.Paint.Negative = joinComma(pd.Paint.Negative, joinAll(pt.Text.Negative))
 		}
+	}
+
+	if kind == KindMesh && doc.Mesh != nil {
+		applyMeshSettings(&pd.Mesh, doc.Mesh)
 	}
 
 	// Apply LORA definitions and resolve references.
@@ -760,6 +828,72 @@ func applyPaintSettings(pt *paint, stage *evoke.ImageStage) {
 	if v, ok := stage.Settings["denoise"]; ok {
 		pt.Denoise = parseFloat(v)
 	}
+}
+
+func applyMeshSettings(m *mesh, cfg *evoke.MeshConfig) {
+	if v, ok := cfg.Settings["model"]; ok {
+		m.Model = v
+	}
+	if v, ok := cfg.Settings["weight_dtype"]; ok {
+		m.WeightDtype = v
+	}
+	if v, ok := cfg.Settings["clip_vision"]; ok {
+		m.ClipVision = v
+	}
+	if v, ok := cfg.Settings["shape_vae"]; ok {
+		m.ShapeVae = v
+	}
+	if v, ok := cfg.Settings["texture_vae"]; ok {
+		m.TextureVae = v
+	}
+	if v, ok := cfg.Settings["background_removal"]; ok {
+		m.BackgroundRemoval = v
+	}
+	if v, ok := cfg.Settings["structure_steps"]; ok {
+		m.StructureSteps = parseInt(v)
+	}
+	if v, ok := cfg.Settings["shape_steps"]; ok {
+		m.ShapeSteps = parseInt(v)
+	}
+	if v, ok := cfg.Settings["refine_steps"]; ok {
+		m.RefineSteps = parseInt(v)
+	}
+	if v, ok := cfg.Settings["texture_steps"]; ok {
+		m.TextureSteps = parseInt(v)
+	}
+	if v, ok := cfg.Settings["cfg"]; ok {
+		m.CFG = parseFloat(v)
+	}
+	if v, ok := cfg.Settings["texture_cfg"]; ok {
+		m.TextureCFG = parseFloat(v)
+	}
+	if v, ok := cfg.Settings["resolution"]; ok {
+		m.Resolution = parseInt(v)
+	}
+	if v, ok := cfg.Settings["remesh"]; ok {
+		m.Remesh = parseInt(v)
+	}
+	if v, ok := cfg.Settings["faces"]; ok {
+		m.Faces = parseInt(v)
+	}
+	if v, ok := cfg.Settings["texture_size"]; ok {
+		m.TextureSize = parseInt(v)
+	}
+	if v, ok := cfg.Settings["unwrap"]; ok {
+		m.Unwrap = v
+	}
+	if v, ok := cfg.Settings["texture"]; ok {
+		m.Texture = strings.ToLower(strings.TrimSpace(v))
+	}
+}
+
+// meshOutput normalizes a mesh save path the way an IMAGE group is
+// normalized, since ComfyUI resolves it against its own output root.
+func meshOutput(output string) string {
+	if p := sanitizeGroup(output); p != "" {
+		return p
+	}
+	return "evoke"
 }
 
 // resolveLoras builds the LoRA chain for the active base and returns the names
@@ -958,6 +1092,31 @@ var architectureDefaults = map[string]promptData{
 			SamplerName: "euler",
 			Scheduler:   "simple",
 			Denoise:     1.0,
+		},
+	},
+	// The image-to-3D architecture. It has no image template, so only the Mesh
+	// block here is ever read. Defaults follow the TRELLIS.2 branch of
+	// Comfy-Org's 3d_pixal3d_trellis2_image_to_model reference.
+	"trellis2": {
+		Mesh: mesh{
+			Model:             "trellis_2_int8_convrot.safetensors",
+			WeightDtype:       "default",
+			ClipVision:        "dino_v3_L_naf_fp32.safetensors",
+			ShapeVae:          "trellis_2_shape_vae_bf16.safetensors",
+			TextureVae:        "trellis_2_texture_vae_bf16.safetensors",
+			BackgroundRemoval: "birefnet.safetensors",
+			StructureSteps:    12,
+			ShapeSteps:        20,
+			RefineSteps:       12,
+			TextureSteps:      12,
+			CFG:               7.5,
+			TextureCFG:        1.0,
+			Resolution:        1024,
+			Remesh:            768,
+			Faces:             0,
+			TextureSize:       4096,
+			Unwrap:            "adaptive",
+			Texture:           "vertex",
 		},
 	},
 	// A turbo architecture: it samples at cfg 1 in single-digit steps, then
@@ -1213,6 +1372,60 @@ func applyDefaults(data *promptData, def promptData) {
 	if data.Paint.Denoise == 0 {
 		data.Paint.Denoise = def.Paint.Denoise
 	}
+	if data.Mesh.Model == "" {
+		data.Mesh.Model = def.Mesh.Model
+	}
+	if data.Mesh.WeightDtype == "" {
+		data.Mesh.WeightDtype = def.Mesh.WeightDtype
+	}
+	if data.Mesh.ClipVision == "" {
+		data.Mesh.ClipVision = def.Mesh.ClipVision
+	}
+	if data.Mesh.ShapeVae == "" {
+		data.Mesh.ShapeVae = def.Mesh.ShapeVae
+	}
+	if data.Mesh.TextureVae == "" {
+		data.Mesh.TextureVae = def.Mesh.TextureVae
+	}
+	if data.Mesh.BackgroundRemoval == "" {
+		data.Mesh.BackgroundRemoval = def.Mesh.BackgroundRemoval
+	}
+	if data.Mesh.StructureSteps == 0 {
+		data.Mesh.StructureSteps = def.Mesh.StructureSteps
+	}
+	if data.Mesh.ShapeSteps == 0 {
+		data.Mesh.ShapeSteps = def.Mesh.ShapeSteps
+	}
+	if data.Mesh.RefineSteps == 0 {
+		data.Mesh.RefineSteps = def.Mesh.RefineSteps
+	}
+	if data.Mesh.TextureSteps == 0 {
+		data.Mesh.TextureSteps = def.Mesh.TextureSteps
+	}
+	if data.Mesh.CFG == 0 {
+		data.Mesh.CFG = def.Mesh.CFG
+	}
+	if data.Mesh.TextureCFG == 0 {
+		data.Mesh.TextureCFG = def.Mesh.TextureCFG
+	}
+	if data.Mesh.Resolution == 0 {
+		data.Mesh.Resolution = def.Mesh.Resolution
+	}
+	if data.Mesh.Remesh == 0 {
+		data.Mesh.Remesh = def.Mesh.Remesh
+	}
+	if data.Mesh.Faces == 0 {
+		data.Mesh.Faces = def.Mesh.Faces
+	}
+	if data.Mesh.TextureSize == 0 {
+		data.Mesh.TextureSize = def.Mesh.TextureSize
+	}
+	if data.Mesh.Unwrap == "" {
+		data.Mesh.Unwrap = def.Mesh.Unwrap
+	}
+	if data.Mesh.Texture == "" {
+		data.Mesh.Texture = def.Mesh.Texture
+	}
 
 	// Disable the optional passes nothing configured: a refine pass with no
 	// steps and an upscale with no model are both a pass that cannot run.
@@ -1369,6 +1582,7 @@ func escapePromptData(p promptData) promptData {
 	p.Paint.Positive = jsonEscape(p.Paint.Positive)
 	p.Paint.Negative = jsonEscape(p.Paint.Negative)
 	p.Paint.Image = jsonEscape(p.Paint.Image)
+	p.Mesh.Image = jsonEscape(p.Mesh.Image)
 	return p
 }
 

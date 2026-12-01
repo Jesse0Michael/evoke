@@ -34,6 +34,9 @@ func renderFullWorkflow(t *testing.T, kind Kind, name string, debug bool) (promp
 		data.Edit.Image = testSource
 	case KindPaint:
 		data.Paint.Image = testSource
+	case KindMesh:
+		data.Mesh.Image = testSource
+		data.Mesh.Output = "test-character/test-image"
 	}
 	applyDefaults(&data, defaultsFor(base))
 

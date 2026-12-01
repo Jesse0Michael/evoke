@@ -540,6 +540,8 @@ func TestResolveBase(t *testing.T) {
 		{name: "the paint base resolves", kind: KindPaint, base: PaintBase, expected: PaintBase},
 		{name: "an image base is not a paint base", kind: KindPaint, base: "sdxl", wantError: true},
 		{name: "a paint base is not an image base", kind: KindImage, base: PaintBase, wantError: true},
+		{name: "the mesh base resolves", kind: KindMesh, base: MeshBase, expected: MeshBase},
+		{name: "an image base is not a mesh base", kind: KindMesh, base: "sdxl", wantError: true},
 		{name: "an unknown kind resolves nothing", kind: Kind("test-missing"), base: "sdxl", wantError: true},
 	}
 	for _, tt := range tests {
@@ -691,4 +693,142 @@ func TestPaintNeedsNoStage(t *testing.T) {
 	require.NotContains(t, data.Paint.Positive, "test-appearance")
 	require.Equal(t, architectureDefaults[PaintBase].Paint.Unet, data.Paint.Unet)
 	require.Equal(t, architectureDefaults[PaintBase].Paint.Steps, data.Paint.Steps)
+}
+
+func TestRenderMeshData(t *testing.T) {
+	defaults := architectureDefaults[MeshBase].Mesh
+	tests := []struct {
+		name     string
+		doc      *evoke.Composition
+		expected mesh
+	}{
+		{
+			name:     "a composition with no MESH renders the architecture defaults",
+			doc:      &evoke.Composition{},
+			expected: defaults,
+		},
+		{
+			name: "MESH settings replace only the defaults they name",
+			doc: &evoke.Composition{Mesh: &evoke.MeshConfig{Settings: map[string]string{
+				"model":        "test-model.safetensors",
+				"faces":        "200000",
+				"texture_size": "2048",
+				"cfg":          "5.5",
+				"unwrap":       "pec",
+				"texture":      " Baked ",
+			}}},
+			expected: func() mesh {
+				m := defaults
+				m.Model = "test-model.safetensors"
+				m.Faces = 200000
+				m.TextureSize = 2048
+				m.CFG = 5.5
+				m.Unwrap = "pec"
+				m.Texture = "baked"
+				return m
+			}(),
+		},
+		{
+			name: "image declarations do not reach the mesh",
+			doc: &evoke.Composition{
+				Prompt:     evoke.Prompt{Positive: []string{"test-prompt"}},
+				Appearance: evoke.Prompt{Positive: []string{"test-appearance"}},
+				Images:     []evoke.ImageStage{{Settings: map[string]string{"steps": "99", "unet": "test-unet.safetensors"}}},
+			},
+			expected: defaults,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data, _ := renderPromptData(tt.doc, KindMesh, MeshBase)
+			applyDefaults(&data, defaultsFor(MeshBase))
+
+			require.Equal(t, tt.expected, data.Mesh)
+		})
+	}
+}
+
+func TestMeshOutput(t *testing.T) {
+	tests := []struct {
+		name     string
+		output   string
+		expected string
+	}{
+		{name: "an empty output falls back to evoke", output: "", expected: "evoke"},
+		{name: "a nested output keeps its separators", output: "test-cast/test-character/test-image", expected: "test_cast/test_character/test_image"},
+		{name: "traversal and leading slashes are stripped", output: "/../test-image", expected: "test_image"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.expected, meshOutput(tt.output))
+		})
+	}
+}
+
+func TestMeshTemplateTexture(t *testing.T) {
+	tests := []struct {
+		name      string
+		texture   string
+		faces     string
+		savedFrom string
+		present   []string
+		absent    []string
+	}{
+		{
+			name:      "vertex colour paints the decoded mesh and skips the remesh and unwrap",
+			texture:   "vertex",
+			faces:     "0",
+			savedFrom: "painted",
+			present:   []string{"painted"},
+			absent:    []string{"remesh", "decimate", "unwrap", "bake_color", "bake_normal", "bake_occlusion", "textured", "final"},
+		},
+		{
+			name:      "baked unwraps the mesh and bakes PBR maps",
+			texture:   "baked",
+			faces:     "200000",
+			savedFrom: "final",
+			present:   []string{"remesh", "decimate", "unwrap", "bake_color", "bake_normal", "bake_occlusion", "textured", "final"},
+			absent:    []string{"painted"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := &evoke.Composition{Mesh: &evoke.MeshConfig{Settings: map[string]string{"texture": tt.texture, "faces": tt.faces}}}
+			data, _ := renderPromptData(doc, KindMesh, MeshBase)
+			data.Mesh.Image = "test-image.png"
+			applyDefaults(&data, defaultsFor(MeshBase))
+			_, raw, err := resolveBase(KindMesh, MeshBase)
+			require.NoError(t, err)
+
+			for _, debug := range []bool{false, true} {
+				payload, err := renderTemplate(data, "", nil, debug, raw)
+				require.NoError(t, err)
+
+				var graph map[string]struct {
+					Inputs map[string]json.RawMessage `json:"inputs"`
+				}
+				require.NoError(t, json.Unmarshal(payload, &graph))
+				for _, id := range tt.present {
+					require.Contains(t, graph, id)
+				}
+				for _, id := range tt.absent {
+					require.NotContains(t, graph, id)
+				}
+				for id, node := range graph {
+					for field, rawVal := range node.Inputs {
+						var link []json.RawMessage
+						if json.Unmarshal(rawVal, &link) != nil || len(link) != 2 {
+							continue
+						}
+						var target string
+						if json.Unmarshal(link[0], &target) != nil {
+							continue
+						}
+						require.Contains(t, graph, target, "node %q input %q links to missing node", id, field)
+					}
+				}
+				require.JSONEq(t, `["`+tt.savedFrom+`", 0]`, string(graph["save"].Inputs["mesh"]))
+			}
+		})
+	}
 }

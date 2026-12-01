@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jesse0michael/evoke/internal/client"
 	"github.com/jesse0michael/evoke/internal/generate"
@@ -36,6 +37,7 @@ func Image(args []string, verbose bool) int {
 	fs.BoolVar(&verbose, "v", verbose, "verbose output")
 	fs.BoolVar(&verbose, "verbose", verbose, "verbose output")
 	batch := fs.Int("b", 1, "number of images to generate")
+	out := fs.String("out", "", "wait for each image and download it into this directory")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -59,11 +61,75 @@ func Image(args []string, verbose bool) int {
 				if err != nil {
 					return nil, err
 				}
+				if *out != "" {
+					return nil, fmt.Errorf("--out needs a ComfyUI generation")
+				}
 				return extGen.Generate(ctx, composition)
 			}
 		}
-		return gen.Generate(ctx, composition)
+		result, err := gen.Generate(ctx, composition)
+		if err != nil || *out == "" {
+			return result, err
+		}
+		paths, err := downloadSaved(ctx, gen, result.PromptID, *out)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range paths {
+			result.Message += "\n" + savedPrefix + p
+		}
+		return result, nil
 	}, *batch)
+}
+
+// savedPrefix marks each line --out prints for a downloaded image, so a caller
+// reading the output can find the files among the resolution trace.
+const savedPrefix = "saved: "
+
+// savedPollInterval is how often --out checks whether a generation finished.
+const savedPollInterval = time.Second
+
+// downloadSaved waits for a generation to finish and writes every image its
+// Image Saver produced into dir, returning the paths written.
+func downloadSaved(ctx context.Context, gen *comfyui.Client, promptID, dir string) ([]string, error) {
+	if promptID == "" {
+		return nil, fmt.Errorf("--out needs a ComfyUI prompt id")
+	}
+	outputs, err := gen.AwaitSaved(ctx, promptID, savedPollInterval)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("failed to create %s: %w", dir, err)
+	}
+	paths := make([]string, 0, len(outputs))
+	for _, o := range outputs {
+		data, err := gen.Download(ctx, o)
+		if err != nil {
+			return nil, err
+		}
+		path, err := filepath.Abs(filepath.Join(dir, filepath.Base(o.Filename)))
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve output path: %w", err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			return nil, fmt.Errorf("failed to write %s: %w", path, err)
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
+// savedPaths reads the files an `evoke image --out` run downloaded out of
+// everything it printed.
+func savedPaths(out string) []string {
+	var paths []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if p, ok := strings.CutPrefix(strings.TrimSpace(line), savedPrefix); ok {
+			paths = append(paths, p)
+		}
+	}
+	return paths
 }
 
 // runEvokeSelf runs one of this CLI's own subcommands as a child process and

@@ -115,9 +115,15 @@ func TestSessionTranscript(t *testing.T) {
 	sess.DropPendingUser()
 	require.Equal(t, 2, sess.Context().RetainedTurns)
 
-	// Reset clears the turns.
+	// Reset clears the turns, and the look the story had reached with them;
+	// the picture settings are the user's and stay.
+	sess.SetLook(Look{Apparel: "test-apparel"})
+	sess.SetComicInputs([]string{"test-input"})
 	sess.Reset()
 	require.Equal(t, 0, sess.Context().RetainedTurns)
+	_, hasLook := sess.Look()
+	require.False(t, hasLook)
+	require.Equal(t, []string{"test-input"}, sess.ComicInputs())
 }
 
 func TestSessionRequestCarriesModelAndSampling(t *testing.T) {

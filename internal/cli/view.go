@@ -369,6 +369,11 @@ func (m *viewModel) handle(ev event) bool {
 	case "p", "P":
 		m.mode, m.promptCmd, m.promptInput = modePrompt, "paint", ""
 
+	case "m", "M":
+		// No input line: a mesh is reconstructed from the image alone, so there
+		// is nothing to type.
+		m.runOnSelected("mesh", nil)
+
 	case "d", "D":
 		m.mode = modeConfirmDelete
 	}
@@ -397,12 +402,8 @@ func (m *viewModel) act(fn func(string) error) bool {
 }
 
 // submitPrompt runs the collected command against the selected image with the
-// typed line as its remaining arguments, and reports the outcome in the status
-// bar. A blank line cancels: reaching the prompt by mistake should cost nothing.
-//
-// The input loop is blocked while this runs, as it is for a confirmation glyph.
-// Keystrokes typed meanwhile stay buffered by the tty and are handled the moment
-// it returns.
+// typed line as its remaining arguments. A blank line cancels: reaching the
+// prompt by mistake should cost nothing.
 func (m *viewModel) submitPrompt() {
 	args := splitArgs(m.promptInput)
 	cmd := m.promptCmd
@@ -410,7 +411,16 @@ func (m *viewModel) submitPrompt() {
 	if len(args) == 0 {
 		return
 	}
+	m.runOnSelected(cmd, args)
+}
 
+// runOnSelected runs an image-in command with the selected image as its source
+// and reports the outcome in the status bar.
+//
+// The input loop is blocked while this runs, as it is for a confirmation glyph.
+// Keystrokes typed meanwhile stay buffered by the tty and are handled the moment
+// it returns.
+func (m *viewModel) runOnSelected(cmd string, args []string) {
 	source := m.current()
 	if source == "" {
 		return
@@ -704,7 +714,7 @@ func (m *viewModel) controlsBar() string {
 		"c copy path "+m.mark("c"),
 		"o finder",
 		"y copy image "+m.mark("y"),
-		"e edit", "p paint", "d delete", "q quit")
+		"e edit", "p paint", "m mesh", "d delete", "q quit")
 	return "\033[2m" + strings.Join(hints, "  ") + "\033[0m"
 }
 

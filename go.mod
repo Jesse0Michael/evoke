@@ -19,6 +19,7 @@ require (
 	github.com/mattn/go-sqlite3 v1.14.48
 	github.com/oapi-codegen/runtime v1.6.0
 	github.com/stretchr/testify v1.11.1
+	golang.org/x/image v0.42.0
 	golang.org/x/oauth2 v0.36.0
 	golang.org/x/term v0.45.0
 )

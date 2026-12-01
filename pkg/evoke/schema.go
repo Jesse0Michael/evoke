@@ -62,6 +62,11 @@ var builtins = []Definition{
 	// positive instruction string and has nowhere to put a subtraction, so a
 	// !AUDIO would parse into a channel nothing could ever read.
 	{Name: "AUDIO", Merge: MergeSingular, Default: true, Structured: true, MixedContent: true, Order: 150},
+	// MESH configures image-to-3D reconstruction: the models and pass settings
+	// that turn a rendered image into a textured mesh. Settings only, because
+	// the reconstruction is conditioned on the image alone and no text it could
+	// carry would reach the model; no negative channel for the same reason.
+	{Name: "MESH", Merge: MergeSingular, Default: true, Structured: true, Order: 160},
 }
 
 var byName = func() map[string]Definition {

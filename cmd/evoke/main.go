@@ -46,6 +46,8 @@ func run(args []string) int {
 		return cli.Edit(rest, verbose)
 	case "paint":
 		return cli.Paint(rest, verbose)
+	case "mesh":
+		return cli.Mesh(rest, verbose)
 	case "chat":
 		return cli.Chat(rest, verbose)
 	case "audio":
@@ -99,6 +101,7 @@ Image:
     evoke image       Compose evoke files and submit to a generation pipeline
     evoke edit        Redraw an existing image through a composition
     evoke paint       Alter an existing image by instruction (instruction-edit model)
+    evoke mesh        Reconstruct an existing image as a textured 3D model (GLB)
     evoke inspect     List files matching a tag, or show what the selected files compose into
     evoke tag         Add, remove, or list local tags on a file (never written into the file)
     evoke discover    Interactive browser for every known .evoke file

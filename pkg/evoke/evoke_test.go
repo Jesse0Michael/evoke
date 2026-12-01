@@ -146,6 +146,9 @@ func TestValidate(t *testing.T) {
 		{name: "AUDIO supports defaults", src: "?AUDIO\n    model = VoxCPM2-bf16\n"},
 		{name: "negative on AUDIO is invalid", src: "!AUDIO\n    model = VoxCPM2-bf16\n", wantError: true},
 		{name: "AUDIO with argument is invalid", src: "AUDIO narration\n    model = VoxCPM2-bf16\n", wantError: true},
+		{name: "MESH supports defaults", src: "?MESH\n    faces = 200000\n"},
+		{name: "negative on MESH is invalid", src: "!MESH\n    faces = 200000\n", wantError: true},
+		{name: "MESH with argument is invalid", src: "MESH texture\n    faces = 200000\n", wantError: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -261,6 +264,20 @@ func TestMerge(t *testing.T) {
 			},
 			want: evoke.Composition{Audio: &evoke.AudioConfig{Settings: map[string]string{
 				"model": "mlx-community/VoxCPM2-bf16", "cfg_scale": "3.0", "speed": "0.9",
+			}}},
+		},
+		{
+			name: "MESH settings layer per key with the last writer winning",
+			docs: []*evoke.Document{
+				{Declarations: []*evoke.Declaration{{Name: "MESH", Default: true, Values: []string{
+					"faces = 700000", "texture_size = 4096",
+				}}}},
+				{Declarations: []*evoke.Declaration{{Name: "MESH", Values: []string{
+					"faces = 200000", "resolution = 1024",
+				}}}},
+			},
+			want: evoke.Composition{Mesh: &evoke.MeshConfig{Settings: map[string]string{
+				"faces": "200000", "texture_size": "4096", "resolution": "1024",
 			}}},
 		},
 	}

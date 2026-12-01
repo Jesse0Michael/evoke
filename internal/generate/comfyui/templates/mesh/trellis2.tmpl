@@ -1,0 +1,433 @@
+{{- $seed := RandomSeed -}}
+{
+  {{- /* Image-to-3D through TRELLIS.2. The graph is the TRELLIS.2 branch of
+         Comfy-Org's 3d_pixal3d_trellis2_image_to_model reference with the
+         preview nodes dropped. The model is conditioned on the image alone,
+         through a DINOv3 vision encoder, so no composition text enters it.
+
+         Three passes sample in sequence, each on the last one's output: a
+         coarse occupancy grid (structure), the surface within it (shape, then
+         an upsample to resolution), and PBR colour on that surface (texture).
+         The mesh is then rebuilt watertight, decimated, unwrapped, and baked. */}}
+  "unet": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "{{ .Prompt.Mesh.Model }}",
+      "weight_dtype": "{{ .Prompt.Mesh.WeightDtype }}"
+    }
+  },
+
+  "vision": {
+    "class_type": "CLIPVisionLoader",
+    "inputs": {
+      "clip_name": "{{ .Prompt.Mesh.ClipVision }}"
+    }
+  },
+
+  "shape_vae": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "{{ .Prompt.Mesh.ShapeVae }}"
+    }
+  },
+
+  "texture_vae": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "{{ .Prompt.Mesh.TextureVae }}"
+    }
+  },
+
+  {{- /* ================= SOURCE IMAGE ================= */ -}}
+  {{- /* A render has an opaque background, and the model reconstructs whatever
+         it is shown, so the subject is cut out and centred on a square before
+         conditioning. The reference crops to 1024 with 10% padding. */}}
+  "input": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "{{ .Prompt.Mesh.Image }}"
+    }
+  },
+
+  "bg_model": {
+    "class_type": "LoadBackgroundRemovalModel",
+    "inputs": {
+      "bg_removal_name": "{{ .Prompt.Mesh.BackgroundRemoval }}"
+    }
+  },
+
+  "bg_mask": {
+    "class_type": "RemoveBackground",
+    "inputs": {
+      "bg_removal_model": ["bg_model", 0],
+      "image": ["input", 0]
+    }
+  },
+
+  "crop": {
+    "class_type": "ImageCropToMask",
+    "inputs": {
+      "images": ["input", 0],
+      "masks": ["bg_mask", 0],
+      "width": 1024,
+      "height": 1024,
+      "pad_factor": 1.1,
+      "grow_mask": 0,
+      "background": "#000000"
+    }
+  },
+
+  "conditioning": {
+    "class_type": "Trellis2Conditioning",
+    "inputs": {
+      "clip_vision_model": ["vision", 0],
+      "image": ["crop", 0]
+    }
+  },
+
+  {{- /* ================= STRUCTURE ================= */ -}}
+  {{- /* CFGOverride and RescaleCFG reproduce the original pipeline's guidance
+         interval and rescale; the reference carries them for that reason. */}}
+  "structure_cfg": {
+    "class_type": "CFGOverride",
+    "inputs": {
+      "model": ["unet", 0],
+      "cfg": 1,
+      "start_percent": 0.667,
+      "end_percent": 1
+    }
+  },
+
+  "structure_rescale": {
+    "class_type": "RescaleCFG",
+    "inputs": {
+      "model": ["structure_cfg", 0],
+      "multiplier": 0.7
+    }
+  },
+
+  "structure_shift": {
+    "class_type": "ModelSamplingSD3",
+    "inputs": {
+      "model": ["structure_rescale", 0],
+      "shift": 5
+    }
+  },
+
+  "structure_latent": {
+    "class_type": "EmptyTrellis2LatentStructure",
+    "inputs": {
+      "batch_size": 1
+    }
+  },
+
+  "structure_sampler": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": {{ $seed }},
+      "steps": {{ .Prompt.Mesh.StructureSteps }},
+      "cfg": {{ .Prompt.Mesh.CFG }},
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "denoise": 1,
+      "model": ["structure_shift", 0],
+      "positive": ["conditioning", 0],
+      "negative": ["conditioning", 1],
+      "latent_image": ["structure_latent", 0]
+    }
+  },
+
+  "structure_decode": {
+    "class_type": "VaeDecodeStructureTrellis2",
+    "inputs": {
+      "samples": ["structure_sampler", 0],
+      "vae": ["shape_vae", 0],
+      "resolution": "32"
+    }
+  },
+
+  {{- /* ================= SHAPE ================= */ -}}
+  "shape_cfg": {
+    "class_type": "CFGOverride",
+    "inputs": {
+      "model": ["unet", 0],
+      "cfg": 1,
+      "start_percent": 0.769,
+      "end_percent": 1
+    }
+  },
+
+  "shape_rescale": {
+    "class_type": "RescaleCFG",
+    "inputs": {
+      "model": ["shape_cfg", 0],
+      "multiplier": 0.5
+    }
+  },
+
+  "shape_stage": {
+    "class_type": "Trellis2ShapeStage",
+    "inputs": {
+      "positive": ["conditioning", 0],
+      "negative": ["conditioning", 1],
+      "voxel": ["structure_decode", 0]
+    }
+  },
+
+  "shape_sampler": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": {{ $seed }},
+      "steps": {{ .Prompt.Mesh.ShapeSteps }},
+      "cfg": {{ .Prompt.Mesh.CFG }},
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "denoise": 1,
+      "model": ["shape_rescale", 0],
+      "positive": ["shape_stage", 0],
+      "negative": ["shape_stage", 1],
+      "latent_image": ["shape_stage", 2]
+    }
+  },
+
+  "upsample_stage": {
+    "class_type": "Trellis2UpsampleStage",
+    "inputs": {
+      "positive": ["shape_stage", 0],
+      "negative": ["shape_stage", 1],
+      "shape_latent": ["shape_sampler", 0],
+      "vae": ["shape_vae", 0],
+      "target_resolution": {{ .Prompt.Mesh.Resolution }}
+    }
+  },
+
+  "upsample_sampler": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": {{ $seed }},
+      "steps": {{ .Prompt.Mesh.RefineSteps }},
+      "cfg": {{ .Prompt.Mesh.CFG }},
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": ["shape_rescale", 0],
+      "positive": ["upsample_stage", 0],
+      "negative": ["upsample_stage", 1],
+      "latent_image": ["upsample_stage", 2]
+    }
+  },
+
+  "shape_decode": {
+    "class_type": "VaeDecodeShapeTrellis",
+    "inputs": {
+      "samples": ["upsample_sampler", 0],
+      "vae": ["shape_vae", 0]
+    }
+  },
+
+  {{- /* ================= TEXTURE ================= */ -}}
+  {{- /* Sampled on the bare model: the reference applies no guidance override
+         to this pass and runs it at cfg 1. */}}
+  "texture_stage": {
+    "class_type": "Trellis2TextureStage",
+    "inputs": {
+      "positive": ["upsample_stage", 0],
+      "negative": ["upsample_stage", 1],
+      "shape_latent": ["upsample_sampler", 0]
+    }
+  },
+
+  "texture_sampler": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": {{ $seed }},
+      "steps": {{ .Prompt.Mesh.TextureSteps }},
+      "cfg": {{ .Prompt.Mesh.TextureCFG }},
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "denoise": 1,
+      "model": ["unet", 0],
+      "positive": ["texture_stage", 0],
+      "negative": ["texture_stage", 1],
+      "latent_image": ["texture_stage", 2]
+    }
+  },
+
+  "texture_decode": {
+    "class_type": "VaeDecodeTextureTrellis",
+    "inputs": {
+      "samples": ["texture_sampler", 0],
+      "vae": ["texture_vae", 0],
+      "shape_subdivides": ["shape_decode", 1]
+    }
+  },
+
+  {{- /* ================= MESH ================= */ -}}
+  {{- /* Baking rebuilds the decoded surface as one watertight solid first: the
+         remeshed mesh is the high-poly reference the normal and occlusion maps
+         bake from, and double shells would bake as artifacts. Vertex colour
+         needs no reference and decimates the decoded surface directly, which
+         also keeps it off RemeshMesh, whose dual-contouring pass has produced
+         out-of-range face indices on MPS. */}}
+  {{- $dense := "shape_decode" }}
+  {{- if eq .Prompt.Mesh.Texture "baked" }}
+  {{- $dense = "remesh" }}
+  "remesh": {
+    "class_type": "RemeshMesh",
+    "inputs": {
+      "mesh": ["shape_decode", 0],
+      "resolution": {{ .Prompt.Mesh.Remesh }},
+      "sign_mode": "solid",
+      "sign_mode.fill": 20,
+      "sign_mode.qef": false,
+      "band": 1,
+      "project_back": 0,
+      "fix_poles": false,
+      "smooth_iters": 20,
+      "drop_small_components": 0.01,
+      "precluster_max_verts": 20000000
+    }
+  },
+  {{- end }}
+
+  {{- /* DecimateMesh's QEM pass needs an int64 scatter_reduce that MPS does
+         not implement, so a face budget of 0 leaves the node out rather than
+         reaching it. */}}
+  {{- if gt .Prompt.Mesh.Faces 0 }}
+  "decimate": {
+    "class_type": "DecimateMesh",
+    "inputs": {
+      "mesh": ["{{ $dense }}", 0],
+      "target_face_count": {{ .Prompt.Mesh.Faces }},
+      "placement_mode": "midpoint"
+    }
+  },
+  {{- $dense = "decimate" }}
+  {{- end }}
+
+  "smooth": {
+    "class_type": "MeshSmoothNormals",
+    "inputs": {
+      "mesh": ["{{ $dense }}", 0],
+      "crease_angle": 180
+    }
+  },
+
+  {{- /* ================= COLOUR ================= */ -}}
+  {{- /* Vertex colour paints the decoded colours straight onto the mesh, so the
+         dense mesh carries the detail a texture map otherwise would. Baking is
+         the PBR path — base colour, metallic, roughness, normal, occlusion —
+         but it needs a UV unwrap first, and on MPS the GPU segmenter fails
+         while the CPU one splits a few hundred thousand faces into roughly one
+         chart per two faces over hours. */}}
+  {{- $final := "painted" }}
+  {{- if eq .Prompt.Mesh.Texture "baked" }}
+  {{- $final = "final" }}
+  "unwrap": {
+    "class_type": "UnwrapMesh",
+    "inputs": {
+      "mesh": ["smooth", 0],
+      "segmenter": "{{ .Prompt.Mesh.Unwrap }}",
+      "resolution": {{ .Prompt.Mesh.TextureSize }},
+      "padding": 1,
+      "weld_distance": 0.0002
+    }
+  },
+
+  {{- /* ================= BAKE ================= */ -}}
+  "bake_color": {
+    "class_type": "BakeTextureFromVoxel",
+    "inputs": {
+      "mesh": ["unwrap", 0],
+      "voxel_colors": ["texture_decode", 0],
+      "reference_mesh": ["shape_decode", 0],
+      "texture_size": {{ .Prompt.Mesh.TextureSize }}
+    }
+  },
+
+  "bake_normal": {
+    "class_type": "BakeNormalMapFromMesh",
+    "inputs": {
+      "low_poly": ["unwrap", 0],
+      "high_poly": ["remesh", 0],
+      "resolution": 2048,
+      "cage_distance": 0.05,
+      "ignore_backfaces": true
+    }
+  },
+
+  "bake_occlusion": {
+    "class_type": "BakeAmbientOcclusion",
+    "inputs": {
+      "low_poly": ["unwrap", 0],
+      "high_poly": ["remesh", 0],
+      "resolution": 1024,
+      "samples": 64,
+      "max_distance": 0.71,
+      "strength": 1,
+      "bias": 0.01
+    }
+  },
+
+  "textured": {
+    "class_type": "ApplyTextureToMesh",
+    "inputs": {
+      "mesh": ["unwrap", 0],
+      "base_color": ["bake_color", 0],
+      "metallic": ["bake_color", 1],
+      "roughness": ["bake_color", 2],
+      "occlusion": ["bake_occlusion", 0],
+      "normal_map": ["bake_normal", 0]
+    }
+  },
+
+  "final": {
+    "class_type": "MeshSmoothNormals",
+    "inputs": {
+      "mesh": ["textured", 0],
+      "crease_angle": 180
+    }
+  },
+  {{- else }}
+  "painted": {
+    "class_type": "PaintMesh",
+    "inputs": {
+      "mesh": ["smooth", 0],
+      "voxel_colors": ["texture_decode", 0]
+    }
+  },
+  {{- end }}
+
+  {{- /* ================= DEBUG ================= */ -}}
+  {{- if .Debug }}
+  "debug_crop": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "filename_prefix": "images/tmp/{{ .Time }}_{{ .Index }}_0_crop",
+      "images": ["crop", 0]
+    }
+  },
+
+  {{- if eq .Prompt.Mesh.Texture "baked" }}
+  "debug_color": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "filename_prefix": "images/tmp/{{ .Time }}_{{ .Index }}_1_base_color",
+      "images": ["bake_color", 0]
+    }
+  },
+  {{- end }}
+  {{- end }}
+
+  {{- /* ================= SAVE ================= */ -}}
+  {{- /* SaveGLB embeds the submitted graph and every extra_pnginfo key in the
+         GLB's asset extras, so the evoke metadata block travels with the mesh
+         the way it does with a PNG. */}}
+  "save": {
+    "class_type": "SaveGLB",
+    "inputs": {
+      "mesh": ["{{ $final }}", 0],
+      "filename_prefix": "meshes/{{ .Prompt.Mesh.Output }}"
+    }
+  }
+}

@@ -25,6 +25,7 @@ import (
 // runs use runChatLoop instead.
 func runChatTUI(ctx context.Context, plan *chat.Plan, client chatBackend, sess *chat.Session, st chatStyle, verbose, stream bool, backendDone <-chan struct{}, backendErr func() error, knowledgeBases []*knowledge.Base, voice *chatVoice) error {
 	m := newChatTUIModel(ctx, plan, client, sess, st, verbose, stream, backendDone, backendErr, knowledgeBases, voice)
+	m.tags = indexedTags(ctx)
 	// Deliberately do NOT capture the mouse: mouse reporting would steal native
 	// click-drag text selection. Most terminals translate the wheel into ↑/↓ keys
 	// for an alt-screen app when the mouse isn't captured, so the viewport still
@@ -63,8 +64,11 @@ type chatTUIModel struct {
 	backendDone    <-chan struct{}
 	backendErr     func() error
 	knowledgeBases []*knowledge.Base
-	image          chatImage
+	pictures       chatPictures
 	voice          *chatVoice
+	// tags are what tab completes after /image and /comic, read from the
+	// index once at startup.
+	tags []string
 
 	viewport viewport.Model
 	input    textinput.Model
@@ -102,9 +106,12 @@ type streamDeltaMsg struct {
 	next  <-chan tea.Msg
 }
 
-// imageMsg carries the result of a scene image generation back into the update
-// loop.
-type imageMsg sceneGeneration
+// storyboardMsg carries a reply cut into pictures back into the update loop,
+// which records the look it reports on the session before anything renders.
+type storyboardMsg storyboard
+
+// picturesMsg carries what rendering the pictures reported.
+type picturesMsg []string
 
 // voiceReadyMsg carries the result of a /voice toggle-on back into the update
 // loop. plan and backend are only ever set on success; Update is the only place
@@ -130,6 +137,7 @@ func newChatTUIModel(ctx context.Context, plan *chat.Plan, client chatBackend, s
 	ti := textinput.New()
 	ti.Prompt = "> "
 	ti.Placeholder = "type a message"
+	ti.ShowSuggestions = true
 	ti.Focus()
 
 	sp := spinner.New()
@@ -145,7 +153,7 @@ func newChatTUIModel(ctx context.Context, plan *chat.Plan, client chatBackend, s
 		backendDone:    backendDone,
 		backendErr:     backendErr,
 		knowledgeBases: knowledgeBases,
-		image:          newChatImage(plan, sess),
+		pictures:       newChatPictures(plan, sess),
 		voice:          voice,
 		input:          ti,
 		spinner:        sp,
@@ -225,6 +233,7 @@ func (m chatTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// All other keys edit the input, including while busy (type-ahead).
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(msg)
+			m.input.SetSuggestions(chatSuggestions(m.input.Value(), m.tags))
 			return m, cmd
 		}
 
@@ -262,24 +271,31 @@ func (m chatTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Draw the scene the character just described and speak it. Both are
 			// fire and forget: the conversation never waits on either, and each
 			// result arrives as its own message whenever it answers.
-			cmd := tea.Batch(m.imageCmd(msg.reply), m.voiceSpeakCmd(msg.reply))
+			cmd := tea.Batch(m.storyboardCmd(msg.reply), m.voiceSpeakCmd(msg.reply))
 			m.refreshViewport()
 			return m, cmd
 		}
 		m.refreshViewport()
 		return m, nil
 
-	case imageMsg:
-		if msg.scene != "" {
-			m.transcript = append(m.transcript, m.st.dim("scene: "+msg.scene))
+	case storyboardMsg:
+		sb := storyboard(msg)
+		if sb.err == nil {
+			m.sess.SetLook(sb.look)
+			m.save()
 		}
-		switch {
-		case msg.err != nil:
-			m.transcript = append(m.transcript, m.st.errorText("image: ")+msg.err.Error())
-		case lastLine(msg.out) != "":
-			m.transcript = append(m.transcript, m.st.dim("image: "+lastLine(msg.out)))
+		if lines := sb.lines(m.st); len(lines) > 0 {
+			m.transcript = append(m.transcript, strings.Join(lines, "\n"))
+			m.refreshViewport()
 		}
-		m.refreshViewport()
+		ctx, st := m.ctx, m.st
+		return m, func() tea.Msg { return picturesMsg(sb.render(ctx, st)) }
+
+	case picturesMsg:
+		if len(msg) > 0 {
+			m.transcript = append(m.transcript, strings.Join(msg, "\n"))
+			m.refreshViewport()
+		}
 		return m, nil
 
 	case voiceReadyMsg:
@@ -341,7 +357,7 @@ func (m chatTUIModel) header() string {
 	clip := lipgloss.NewStyle().MaxWidth(width)
 	return strings.Join([]string{
 		clip.Render(m.st.dim(status)),
-		clip.Render(m.st.dim(chatCommands+" · ") + m.image.label(m.st) + m.st.dim(" · ") + m.voice.label(m.st)),
+		clip.Render(m.st.dim(chatCommands+" · ") + m.pictures.labels(m.st) + m.st.dim(" · ") + m.voice.label(m.st)),
 		m.st.dim(strings.Repeat("─", width)),
 	}, "\n")
 }
@@ -359,6 +375,7 @@ func (m chatTUIModel) submit() (tea.Model, tea.Cmd) {
 	m.sess.AddUser(text)
 	m.retrieveContext(text)
 	m.input.Reset()
+	m.input.SetSuggestions(nil)
 	m.busy = true
 	m.refreshViewport()
 	return m, tea.Batch(m.spinner.Tick, m.replyCmd())
@@ -367,15 +384,16 @@ func (m chatTUIModel) submit() (tea.Model, tea.Cmd) {
 // slash handles the local commands, mirroring the line loop's handleSlashCommand.
 func (m chatTUIModel) slash(cmd string) (tea.Model, tea.Cmd) {
 	m.input.Reset()
-	if isImageCommand(cmd) {
-		status, fire := m.image.set(cmd, m.sess)
+	m.input.SetSuggestions(nil)
+	if isPictureCommand(cmd) {
+		status, fire := m.pictures.set(cmd, m.sess)
 		m.transcript = append(m.transcript, m.st.dim(status))
 		m.save()
+		// Draw the reply already on screen, so a changed setting can be judged
+		// against the reply it will apply to.
 		var gen tea.Cmd
 		if fire {
-			// Redraw the scene already on screen, so a changed setting can be
-			// judged against the reply it will apply to.
-			gen = m.imageCmd(lastAssistantReply(m.sess))
+			gen = m.storyboardCmd(lastAssistantReply(m.sess))
 		}
 		m.refreshViewport()
 		return m, gen
@@ -420,7 +438,7 @@ func (m chatTUIModel) slash(cmd string) (tea.Model, tea.Cmd) {
 		m.refreshViewport()
 		return m, nil
 	default:
-		m.transcript = append(m.transcript, m.st.dim(fmt.Sprintf("unknown command %q (try /reset, /context, /image, /voice)", cmd)))
+		m.transcript = append(m.transcript, m.st.dim(fmt.Sprintf("unknown command %q (try /reset, /context, /image, /comic, /voice)", cmd)))
 		m.refreshViewport()
 		return m, nil
 	}
@@ -467,20 +485,20 @@ func awaitStream(ch <-chan tea.Msg) tea.Cmd {
 	return func() tea.Msg { return <-ch }
 }
 
-// imageCmd generates one image from a reply, or nil when there is nothing to
-// generate — /image off, or a character that has not spoken yet.
+// storyboardCmd cuts a reply into pictures, or nil when there is nothing to
+// draw — /image and /comic off, or a character that has not spoken yet.
 //
-// The extraction request is built here, on the update goroutine, because it
-// reads the session; the returned command then owns nothing the conversation
-// can touch and is free to run alongside the next turn.
-func (m chatTUIModel) imageCmd(reply string) tea.Cmd {
-	if !m.image.on() || strings.TrimSpace(reply) == "" {
+// The request is built here, on the update goroutine, because it reads the
+// session; the returned command then owns nothing the conversation can touch
+// and is free to run alongside the next turn.
+func (m chatTUIModel) storyboardCmd(reply string) tea.Cmd {
+	if !m.pictures.on() || strings.TrimSpace(reply) == "" {
 		return nil
 	}
-	ctx, client, img := m.ctx, m.client, m.image
-	req := chat.SceneRequest(m.sess)
+	ctx, client, c := m.ctx, m.client, m.pictures
+	req, start := c.request(m.sess)
 	return func() tea.Msg {
-		return imageMsg(img.generate(ctx, client, req, reply))
+		return storyboardMsg(c.storyboard(ctx, client, req, reply, start))
 	}
 }
 

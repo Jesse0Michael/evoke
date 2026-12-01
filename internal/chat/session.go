@@ -39,6 +39,13 @@ type Session struct {
 	// interprets them; it only keeps them durable, since the front-end that
 	// owns the setting has nowhere of its own to write.
 	imageInputs []string
+	// comicInputs are the /comic setting, kept for the same reason as
+	// imageInputs.
+	comicInputs []string
+	// look is the apparel and environment the story has reached, so a change
+	// made ten turns ago still holds when the storyboard only reads the last
+	// few. Nil until a storyboard reports one.
+	look *Look
 	// voiceOn is the /voice setting, stored the same way and for the same
 	// reason as imageInputs: so a resumed conversation picks up still speaking.
 	voiceOn bool
@@ -90,6 +97,33 @@ func (s *Session) ImageInputs() []string {
 	return s.imageInputs
 }
 
+// SetLook records the apparel and environment the story has reached. Like
+// SetImageInputs, it takes effect on the next Save.
+func (s *Session) SetLook(look Look) {
+	s.look = &look
+}
+
+// Look returns the apparel and environment the story has reached, and false
+// when no storyboard has reported one yet.
+func (s *Session) Look() (Look, bool) {
+	if s.look == nil {
+		return Look{}, false
+	}
+	return *s.look, true
+}
+
+// SetComicInputs records the /comic setting. Like SetImageInputs, it takes
+// effect on the next Save.
+func (s *Session) SetComicInputs(inputs []string) {
+	s.comicInputs = inputs
+}
+
+// ComicInputs returns the /comic setting restored with the transcript, empty
+// when the conversation had none.
+func (s *Session) ComicInputs() []string {
+	return s.comicInputs
+}
+
 // SetVoiceOn records the /voice setting. Like SetImageInputs, it takes effect
 // on the next Save rather than waiting for a turn to end, so toggling voice and
 // quitting immediately still keeps the choice.
@@ -107,6 +141,9 @@ func (s *Session) VoiceOn() bool {
 // prompt.
 func (s *Session) Reset() {
 	s.turns = nil
+	// The look is the story's, so a new story starts from the character's
+	// files again.
+	s.look = nil
 }
 
 // Turns returns the full transcript, excluding the system prompt. It is what
@@ -318,6 +355,10 @@ type memoryFile struct {
 	// the version that predates it — a new optional field needs no version bump,
 	// and bumping would discard every stored conversation rather than migrate it.
 	ImageInputs []string `json:"image_inputs,omitempty"`
+	// ComicInputs is optional for the same reason as ImageInputs.
+	ComicInputs []string `json:"comic_inputs,omitempty"`
+	// Look is optional for the same reason as ImageInputs.
+	Look *Look `json:"look,omitempty"`
 	// VoiceOn is omitted when false, for the same compatibility reason as
 	// ImageInputs: a field a prior version never wrote should read back as its
 	// zero value, not force a schema bump that would discard every stored
@@ -366,6 +407,8 @@ func (s *Session) Remember(path string, inputs []string, resume bool) error {
 	}
 	s.restore(f.Turns)
 	s.imageInputs = f.ImageInputs
+	s.comicInputs = f.ComicInputs
+	s.look = f.Look
 	s.voiceOn = f.VoiceOn
 	return nil
 }
@@ -386,6 +429,8 @@ func (s *Session) Save() error {
 		Version:     memoryVersion,
 		Inputs:      s.inputs,
 		ImageInputs: s.imageInputs,
+		ComicInputs: s.comicInputs,
+		Look:        s.look,
 		VoiceOn:     s.voiceOn,
 		Updated:     time.Now().UTC(),
 		Turns:       s.turns,

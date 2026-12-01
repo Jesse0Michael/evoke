@@ -23,7 +23,7 @@ Rules:
 - **UTF-8 only.** Invalid UTF-8 is rejected.
 - **Empty value lists.** The parser accepts a header with no value lines for declarations that support `?`. A plain `APPAREL` or `ENVIRONMENT` header alone suppresses defaults in that positive channel and contributes no prompt text. Declarations without `?` support and `TAGS` require a value.
 - **A newline ends a value.** Never wrap one sentence across two lines; only trailing whitespace is trimmed, internal punctuation and spacing are preserved.
-- **Structured declarations** (`IMAGE`, `LORA`, `DETAILER`, `CHAT`, `KNOWLEDGE`, `AUDIO`) take an optional or required argument on the header line and `key = value` settings as values. Every other declaration rejects text after the name — `NAME Sumi` is an error; the value belongs on an indented line.
+- **Structured declarations** (`IMAGE`, `LORA`, `DETAILER`, `CHAT`, `KNOWLEDGE`, `AUDIO`, `MESH`) take an optional or required argument on the header line and `key = value` settings as values. Every other declaration rejects text after the name — `NAME Sumi` is an error; the value belongs on an indented line.
 
 ### Syntax errors
 
@@ -77,7 +77,7 @@ A default yields to an explicit contribution of **the same thing**, and the unit
 | The default contributes                                                                    | An explicit contribution replaces                                                       |
 | :------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------- |
 | **values in a channel** — `?APPAREL`, `?APPEARANCE`, `?PERSONALITY`, prompt text on `?IMAGE`/`?DETAILER`/`?CHAT` | **the whole channel** — one explicit line replaces every default line; you cannot add to an inherited list |
-| **a `key = value` setting** on `?IMAGE`, `?LORA`, `?DETAILER`, `?CHAT`, `?KNOWLEDGE`, `?AUDIO` | **that one key** — settings the explicit block never named still apply                   |
+| **a `key = value` setting** on `?IMAGE`, `?LORA`, `?DETAILER`, `?CHAT`, `?KNOWLEDGE`, `?AUDIO`, `?MESH` | **that one key** — settings the explicit block never named still apply                   |
 
 One rule at two granularities: a setting is addressable by name, a prompt line isn't. So an explicit `IMAGE` block containing only `steps = 20` inherits the default's `checkpoint`, `cfg`, and text; add a prompt line to it and the default's text drops out entirely.
 
@@ -121,6 +121,7 @@ Resolution, per declaration and channel: collect explicit → collect defaults �
 | `CHAT`        | singular     |  —  |  ✓  |    —     |  130  |
 | `KNOWLEDGE`   | singular     |  —  |  ✓  | required |  140  |
 | `AUDIO`       | singular     |  —  |  ✓  |    —     |  150  |
+| `MESH`        | singular     |  —  |  ✓  |    —     |  160  |
 
 **Order** is the canonical ascending order — it makes output depend on the declaration rather than on file order, and it is what `evoke inspect` prints. It is **not** the image prompt order: that leads with `IMAGE` text, then `PROMPT`, then `APPEARANCE`, and position there is weight. For both, see [Style Guide](style-guide.md) §1.
 
@@ -134,7 +135,7 @@ Notes on the non-obvious ones:
 
 ## Structured declarations
 
-`IMAGE`, `LORA`, `DETAILER`, `CHAT`, `KNOWLEDGE`, `AUDIO`. Singular **per argument**, values a mix of `key = value` settings and free prompt text where the declaration accepts it. They do **not** follow the all-or-nothing singular rule — every block contributing to the same declaration and argument merges **setting by setting**:
+`IMAGE`, `LORA`, `DETAILER`, `CHAT`, `KNOWLEDGE`, `AUDIO`, `MESH`. Singular **per argument**, values a mix of `key = value` settings and free prompt text where the declaration accepts it. They do **not** follow the all-or-nothing singular rule — every block contributing to the same declaration and argument merges **setting by setting**:
 
 One file carries the canonical configuration:
 
@@ -275,6 +276,17 @@ AUDIO
 
 `reference` names a clip to clone, resolved like a `CHAT` `model`. It does not replace `VOICE`: a description alone produces a recognisably different speaker on every run, so the description casts the voice and the clip pins the take you kept.
 
+### MESH
+
+Read by `evoke mesh` only. No argument, settings only — the reconstruction model sees the source image and no text. Settings: `model`, `weight_dtype`, `clip_vision`, `shape_vae`, `texture_vae`, `background_removal`, `structure_steps`, `shape_steps`, `refine_steps`, `texture_steps`, `cfg`, `texture_cfg`, `resolution`, `remesh`, `faces`, `texture`, `texture_size`, `unwrap`. Every one has a built-in default, so a block names only what it changes.
+
+```text
+MESH
+    resolution = 512
+```
+
+`MESH` goes in a file of its own, never in a character file: nothing about a character decides how its render is rebuilt as geometry. What the mesh looks like is decided by the image, so the composition that matters is the `evoke image` one — a shot file with the whole subject in frame, facing the camera, on a plain background.
+
 ### Disabling a stage
 
 `IMAGE`, `LORA`, and `DETAILER` accept `disabled`, so a composition can switch off a pass another file supplied:
@@ -298,7 +310,7 @@ IMAGE upscale
 - **Exactly `true` disables.** `TRUE`, `1`, `yes` leave the stage on, with no warning.
 - **It layers like any setting**, so a later argument can set `disabled = false` to switch a stage back on; last file naming the key wins.
 - **`evoke inspect` prints a disabled block with a leading `!`** (`!DETAILER face`) — the fastest way to confirm what a composition turned off.
-- `CHAT`, `KNOWLEDGE`, and `AUDIO` don't support it; the consuming command reports it as an ignored unknown setting.
+- `CHAT`, `KNOWLEDGE`, and `AUDIO` don't support it; the consuming command reports it as an ignored unknown setting. `MESH` doesn't support it either, and ignores it silently.
 
 Two other ways a stage ends up off, both worth checking when a detailer never ran:
 

@@ -1,6 +1,6 @@
 ---
 name: evoke-authoring
-description: Write, fix, and review `.evoke` files — the declarative source format for AI characters and generative assets. Use for any work on a `.evoke` file, or when authoring content for the declarations it holds (NAME, CHARACTER, PERSONALITY, BACKSTORY, VOICE, APPEARANCE, APPAREL, ENVIRONMENT, SCENARIO, PROMPT, IMAGE, LORA, DETAILER, CHAT, KNOWLEDGE, AUDIO) — characters, themes, apparel, environments, styles, or collections consumed by `evoke image`, `evoke chat`, and `evoke audio`.
+description: Write, fix, and review `.evoke` files — the declarative source format for AI characters and generative assets. Use for any work on a `.evoke` file, or when authoring content for the declarations it holds (NAME, CHARACTER, PERSONALITY, BACKSTORY, VOICE, APPEARANCE, APPAREL, ENVIRONMENT, SCENARIO, PROMPT, IMAGE, LORA, DETAILER, CHAT, KNOWLEDGE, AUDIO, MESH) — characters, themes, apparel, environments, styles, or collections consumed by `evoke image`, `evoke chat`, `evoke audio`, and `evoke mesh`.
 ---
 
 # Authoring `.evoke` files
@@ -84,6 +84,7 @@ Route by the declaration you are writing, not by the file:
 | Recreating a character from an existing work, or using a picture as a source     | `references/style-guide.md` **§2.2**, then §3 for visual blocks |
 | `CHARACTER`, `PERSONALITY`, `BACKSTORY`, `SCENARIO`, `CHAT` instructions         | `references/style-guide.md` §2 and **§4**         |
 | `VOICE`, `AUDIO` — read by `evoke audio`                                         | `references/style-guide.md` §2 and **§1**         |
+| `MESH` — read by `evoke mesh`                                                    | `references/style-guide.md` **§1**                |
 | Both kinds in one file                                                           | §2, §3, and §4 — apply each only to its own block |
 | Deciding what goes in which file, tags, `?` defaults                             | `references/style-guide.md` §5                    |
 | Deciding whether to write `NAME`/`CHARACTER` at all, or a `LORA`/`DETAILER` block | `references/style-guide.md` §5 and **§3.9**       |

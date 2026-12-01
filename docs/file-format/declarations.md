@@ -1,6 +1,6 @@
 # Declarations
 
-Every declaration has a registered definition that fixes its **merge mode**, whether it supports the **`!` negative channel**, whether it supports the **`?` default**, and its canonical **render order**. The fifteen declarations below are the implemented set.
+Every declaration has a registered definition that fixes its **merge mode**, whether it supports the **`!` negative channel**, whether it supports the **`?` default**, and its canonical **render order**. The seventeen declarations below are the implemented set.
 
 ## The built-in declarations
 
@@ -22,38 +22,42 @@ Every declaration has a registered definition that fixes its **merge mode**, whe
 | `CHAT`        | singular      | — | ✓ | — | 130 |
 | `KNOWLEDGE`   | singular      | — | ✓ | required | 140 |
 | `AUDIO`       | singular      | — | ✓ | — | 150 |
+| `MESH`        | singular      | — | ✓ | — | 160 |
 
-- **Merge** — how repeated contributions combine. See [Merge Modes](merge-modes.md). The structured declarations (`IMAGE`, `LORA`, `DETAILER`, `CHAT`, `KNOWLEDGE`, `AUDIO`) are singular **per argument** but resolve by [field-level layering](merge-modes.md#structured-field-level-overlay), not all-or-nothing: a block only needs to name the settings it changes and inherits the rest, and for a key two files both set, the later argument wins.
+- **Merge** — how repeated contributions combine. See [Merge Modes](merge-modes.md). The structured declarations (`IMAGE`, `LORA`, `DETAILER`, `CHAT`, `KNOWLEDGE`, `AUDIO`, `MESH`) are singular **per argument** but resolve by [field-level layering](merge-modes.md#structured-field-level-overlay), not all-or-nothing: a block only needs to name the settings it changes and inherits the rest, and for a key two files both set, the later argument wins.
 - **`!` negative** — whether values may be routed to the exclusion channel. See [Prefixes & Channels](prefixes.md).
 - **`?` default** — whether values may be marked as defaults used only when nothing more specific exists.
 - **Order** — the canonical, ascending order renderers use so output is deterministic rather than dependent on file order. This is not the order the image prompt is assembled in; see [the image command](../cli/image.md).
 
 ## Which command consumes which declaration
 
-A declaration is only meaningful to the commands that read it. `image`, `chat`, and `audio` consume overlapping but distinct subsets, and a declaration ignored by a command costs nothing there — it is simply not rendered.
+A declaration is only meaningful to the commands that read it. `image`, `chat`, `audio`, and `mesh` consume overlapping but distinct subsets, and a declaration ignored by a command costs nothing there — it is simply not rendered.
 
-| Declaration | `evoke image` | `evoke chat` | `evoke audio` |
-|:------------|:--------------|:-------------|:--------------|
-| `NAME`        | output directory name (not part of the prompt) | the character's name | output file name |
-| `CHARACTER`   | — | identity | — |
-| `PERSONALITY` | — | personality, plus "traits to avoid" from the `!` channel | — |
-| `BACKSTORY`   | — | backstory | — |
-| `VOICE`       | — | — | the speaker description |
-| `APPEARANCE`  | positive / negative prompt | — | — |
-| `APPAREL`     | apparel conditioning | — | — |
-| `ENVIRONMENT` | environment conditioning | — | — |
-| `SCENARIO`    | — | the opening turn | — |
-| `PROMPT`      | shot composition (positive / negative) | — | — |
-| `IMAGE`       | sampler settings and prompt text | — | — |
-| `LORA`        | LoRA chain | — | — |
-| `DETAILER`    | per-region inpaint prompts | — | — |
-| `CHAT`        | — | runtime, sampling, and system instructions | — |
-| `KNOWLEDGE`   | — | retrieval sources | — |
-| `AUDIO`       | — | — | runtime, model, and sampling settings |
+| Declaration | `evoke image` | `evoke chat` | `evoke audio` | `evoke mesh` |
+|:------------|:--------------|:-------------|:--------------|:-------------|
+| `NAME`        | output directory name (not part of the prompt) | the character's name | output file name | — |
+| `CHARACTER`   | — | identity | — | — |
+| `PERSONALITY` | — | personality, plus "traits to avoid" from the `!` channel | — | — |
+| `BACKSTORY`   | — | backstory | — | — |
+| `VOICE`       | — | — | the speaker description | — |
+| `APPEARANCE`  | positive / negative prompt | — | — | — |
+| `APPAREL`     | apparel conditioning | — | — | — |
+| `ENVIRONMENT` | environment conditioning | — | — | — |
+| `SCENARIO`    | — | the opening turn | — | — |
+| `PROMPT`      | shot composition (positive / negative) | — | — | — |
+| `IMAGE`       | sampler settings and prompt text | — | — | — |
+| `LORA`        | LoRA chain | — | — | — |
+| `DETAILER`    | per-region inpaint prompts | — | — | — |
+| `CHAT`        | — | runtime, sampling, and system instructions | — | — |
+| `KNOWLEDGE`   | — | retrieval sources | — | — |
+| `AUDIO`       | — | — | runtime, model, and sampling settings | — |
+| `MESH`        | — | — | — | reconstruction models and settings |
 
 `CHARACTER`, `PERSONALITY`, `BACKSTORY`, and `SCENARIO` are **chat-only**. They describe identity, disposition, history, and narrative situation — none of which a diffusion model can render — so the image pipeline does not put them in the prompt. This means a character file can carry a full identity and backstory without it competing for the image prompt's limited attention. Everything drawable about a subject belongs in `APPEARANCE`.
 
 `VOICE` and `AUDIO` are **audio-only**, and they split the same way `APPEARANCE` and `IMAGE` do: `VOICE` describes the speaker, `AUDIO` configures what renders that description. Neither reaches an image prompt or a chat system prompt.
+
+`MESH` is read by `evoke mesh` and nothing else. Reconstruction is conditioned on the source image alone, so no content declaration reaches it either; what the mesh looks like is decided when the image is generated.
 
 For guidance on writing the content of these blocks well, see the style guide at `skills/evoke-authoring/references/style-guide.md`.
 
@@ -342,6 +346,37 @@ Settings are a whitelist rather than a passthrough. A name not listed above is r
 `reference` and `VOICE` are not alternatives. `VOICE` is always the description of the speaker; `reference` pins which rendering of that description you got, the way a seed pins a roll. When both are present the clip decides the identity.
 
 Like every structured declaration, settings layer per key: a file that sets only `speed` keeps the `model` another file named.
+
+### MESH
+
+Configuration for image-to-3D reconstruction with [`evoke mesh`](../cli/mesh.md). **Singular**, structured, with `?` default support, no argument, and settings only: the model sees the source image and no text, so a free-text line has nowhere to go.
+
+```text
+MESH
+    resolution = 512
+```
+
+| Setting | Default | Meaning |
+|:--------|:--------|:--------|
+| `model` | `trellis_2_int8_convrot.safetensors` | the reconstruction model, in `models/diffusion_models` |
+| `weight_dtype` | `default` | the model's load precision |
+| `clip_vision` | `dino_v3_L_naf_fp32.safetensors` | the image encoder that conditions the model |
+| `shape_vae`, `texture_vae` | `trellis_2_shape_vae_bf16.safetensors`, `trellis_2_texture_vae_bf16.safetensors` | the decoders for geometry and colour |
+| `background_removal` | `birefnet.safetensors` | the model that cuts the subject out of the source |
+| `structure_steps`, `shape_steps`, `refine_steps`, `texture_steps` | `12`, `20`, `12`, `12` | steps for each of the four sampling passes |
+| `cfg`, `texture_cfg` | `7.5`, `1.0` | guidance for the geometry passes and the texture pass |
+| `resolution` | `1024` | voxel resolution the shape is refined to; bounds surface detail and decides the mesh's size |
+| `remesh` | `768` | voxel resolution of the watertight rebuild that the normal and occlusion maps bake from (`baked` only) |
+| `faces` | `0` | polygon budget of the final mesh; `0` keeps every face the decoder produced. Decimation needs CUDA: it fails on Apple Silicon (MPS) |
+| `texture` | `vertex` | `vertex` paints colour onto the mesh's vertices; `baked` unwraps UVs and bakes PBR texture maps |
+| `texture_size` | `4096` | size of the baked colour, metallic, and roughness maps (`baked` only) |
+| `unwrap` | `adaptive` | UV segmenter for `baked`: `pec` runs on the GPU and needs CUDA; `adaptive` runs on the CPU |
+
+`texture = baked` is the PBR path, and it needs a GPU the `pec` segmenter supports. On Apple Silicon `pec` fails outright, and `adaptive` takes hours on a full-density mesh and splits it into roughly one UV chart per two faces, so vertex colour is the default.
+
+A name not listed above is ignored. Like every structured declaration, settings layer per key, so a file that sets only `resolution` keeps everything else.
+
+`MESH` belongs in its own file, the way `IMAGE` belongs in a pipeline file. Nothing about a character decides how its render is rebuilt as geometry.
 
 ## Disabling a stage
 

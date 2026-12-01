@@ -93,6 +93,7 @@ The file index is refreshed automatically before selector resolution. It is a SQ
 | Flag | Default | Description |
 |:-----|:--------|:------------|
 | `-b` | `1` | Number of images to generate. Each iteration re-resolves selectors independently, so when multiple files match a tag, each generation randomly picks one for variety. Overridden by an `xN` argument. With `xall` it becomes a per-combination multiplier. |
+| `--out` | | Wait for each generation to finish and download its image into this directory, printing a `saved: <path>` line per file. Without it the command returns as soon as ComfyUI accepts the job. ComfyUI only. |
 | `-v`, `--verbose` | `false` | Print the merged composition and ComfyUI request payload. |
 
 ## Bases

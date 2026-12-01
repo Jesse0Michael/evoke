@@ -163,7 +163,7 @@ CHAT
 
 `mlx_lm.server` keeps up to ten prompts' state with **no byte limit**, and on a large model each can be gigabytes, so a long session can grow the cache until the machine swaps. `llama-server` caps it at 8 GiB on its own. Leave room for the model's weights plus the cap within the GPU's working set.
 
-Two consequences of how the cache matches prompts are worth knowing. It matches from the start of the prompt, so once a conversation outgrows `context_window` and the oldest pair is dropped, every later request starts differently and is read in full — keep `context_window` above what a conversation actually reaches rather than lowering it to save time. And requests with a different system prompt, such as the [scene image](#scene-images) extraction, share nothing with the conversation's cache.
+Two consequences of how the cache matches prompts are worth knowing. It matches from the start of the prompt, so once a conversation outgrows `context_window` and the oldest pair is dropped, every later request starts differently and is read in full — keep `context_window` above what a conversation actually reaches rather than lowering it to save time. And requests with a different system prompt, such as the [picture storyboard](#how-a-reply-becomes-a-picture), share nothing with the conversation's cache.
 
 ## Conversation memory
 
@@ -196,7 +196,7 @@ roleplay+yasmin+beach-9b0d1c73.json
 
 Memory lives here rather than in a `.evoke` file on purpose: a `.evoke` file is shareable and may be published to a registry, while your conversation with a character belongs to your invocation of it, not to the character.
 
-The `/image` [scene-image setting](#scene-images) is stored alongside the dialogue, so a resumed conversation is still generating what it was. It is written the moment it changes rather than at the next turn, so setting it and quitting keeps it.
+The `/image` and `/comic` [picture setting](#pictures) is stored alongside the dialogue, with the outfit and setting the story has reached, so a resumed conversation is still drawing what it was. It is written the moment it changes rather than at the next turn, so setting it and quitting keeps it.
 
 The dialogue is stored **verbatim**, not summarized. Nothing is lost to a summarization pass, and a transcript far longer than the context window is safe to restore — the [sliding window](#context-management) already decides how much of it a request carries, dropping the oldest complete pairs. What ages out of the window is still on disk.
 
@@ -215,13 +215,15 @@ On an interactive terminal, chat runs as a full-screen UI: a pinned header, a sc
 
 ```text
 Yasmin · qwen3-8b-q4.gguf · 8192 ctx
-/reset · /context · /image · /voice
+/reset · /context · /image · /comic · /voice
 ────────────────────────────────────────────────────────
 ```
 
 A resumed conversation opens on its own history, so you can scroll back through it. While a reply is generating, a spinner marks where it will appear in the log and the input line stays put — you can compose your next message, but **Enter is ignored until the reply resolves**. With streaming on, the reply's text replaces the spinner as it arrives; otherwise the reply appears once complete.
 
 Scroll the transcript with **PageUp/PageDown/↑/↓** (and the **mouse wheel** on terminals that translate it to arrow keys for full-screen apps); it follows new replies only when you're already at the bottom, so scrolling up to re-read isn't interrupted. The mouse is not captured, so **click-drag to select and copy** works exactly as in a normal terminal.
+
+**Tab** completes the command being typed, and after `/image` or `/comic` it completes tags from the index — including the part after a `+` in a selector like `gem+winter`. The completion shows as dimmed text after the cursor; **Ctrl-N/Ctrl-P** cycle through the alternatives when more than one matches.
 
 The plain line-based interface is used automatically when output is piped or non-interactive, or when `--no-tui` is passed.
 
@@ -231,61 +233,110 @@ The plain line-based interface is used automatically when output is piped or non
 |:--------|:-------|
 | `/reset` | Clear the conversation, discard the [stored transcript](#conversation-memory), and replay the opening scene (the compiled character is kept; the character re-opens from the `SCENARIO`). |
 | `/context` | Show retained turns, estimated input tokens, and the budget. |
-| `/image [inputs]` | Set the extra inputs [scene images](#scene-images) compose with, and generate one from the reply on screen. A bare `/image` clears them, which turns generation off. The setting is [remembered](#conversation-memory) with the conversation. |
+| `/image [inputs]` | Draw every reply as [scene images](#scene-images), composed with these inputs, starting with the reply on screen. A bare `/image` turns it off. Turning it on turns `/comic` off. The setting is [remembered](#conversation-memory) with the conversation. |
+| `/comic [inputs]` | Draw every reply as a lettered [comic page](#comic-pages), composed with these inputs, starting with the reply on screen. A bare `/comic` turns it off. Turning it on turns `/image` off. The setting is [remembered](#conversation-memory) with the conversation. |
 | `/voice` | Toggle [spoken replies](#spoken-replies): on speaks the reply already on screen and every one after it; off stops speaking but leaves the backend running. The setting is [remembered](#conversation-memory) with the conversation. |
 
 There is deliberately no quit command. Both interfaces end on interrupt (**Ctrl-C**), and the line interface also on EOF (**Ctrl-D**); either shuts the backend down cleanly and loses at most a reply still generating, since the [transcript is stored](#conversation-memory) after every completed turn. Slash commands are handled locally and never sent to the model.
 
-## Scene images
+## Pictures
 
-Chat can generate an image after every reply, from the scene the character just described. It is **off until you turn it on** with `/image`, because nothing about a conversation says it wants pictures, and a generation spends GPU time on the ComfyUI backend.
+Chat can draw every reply, in one of two modes: **scene images** with `/image`, or a lettered **comic page** with `/comic`. They are one feature — the same setting, the same storyboard, the same documents — and differ only in what is drawn at the end.
 
-```text
-> /image ill mf
-(image generation on: ill mf)
-```
-
-The inputs are the whole setting: naming them turns generation on, and a bare `/image` clears them, which turns it off.
-
-```text
-> /image
-(image generation off)
-```
-
-The header shows what is set (`/image - ill mf`), so the setting steering every generation stays on screen. Each generation is one `evoke image` composition: the inputs you named on `/image`, the `.evoke` files the chat resolved, and the scene as the literal prompt.
-
-The inputs are where you steer the picture — a pipeline file, a shot file, a LoRA, an `x2` batch count: anything [`evoke image`](image.md) accepts. `IMAGE`, `LORA`, and `DETAILER` settings layer per key with the last writer winning, so a pipeline file you name here sets the sampler, while `NAME` stays singular and the character file's wins, which keeps the output directory named for the character.
-
-The chat's files are passed as the resolved **files**, not the selectors you typed: a selector re-resolved here could roll a different file than the one the character is being played from.
-
-The setting is stored with the conversation, so resuming one that was generating opens with the same inputs already set and the header already showing them — no image is generated on resume, since nothing new has been said; the next reply fires one. `/reset` clears the dialogue but keeps the setting, and `--new` opens with generation off.
-
-Changing the setting generates again from the reply already on screen, so a new pipeline or shot file can be judged against the scene you are looking at rather than the next one. Generation is fire and forget — the conversation never waits on it, and the result arrives in the log whenever ComfyUI answers. Images land wherever `evoke image` puts them; browse them with `evoke view`.
-
-### How a reply becomes a prompt
-
-A chat reply is narration — sentences, negation, emotion, everything an image prompt should not contain. So the reply is not the prompt. After each reply, chat asks the model one **aside**: a separate request, under its own system prompt, over the last few turns, that describes the current moment as image tags. Nothing about it is recorded — no turn is added, the stored transcript is untouched — because a question about the scene answered in the character's voice would change every reply after it.
-
-What it asks for is **visual detail only**: what the subject is wearing, what their face and body are doing, and the place and light around them. Not camera framing, shot type, or subject count — those belong to the composition you chose, and a model inventing "close-up" every turn would fight it. Not negatives either, since the answer becomes a positive prompt.
-
-```text
-scene: sitting, window seat, tank top, bare shoulders, blanket, streetlight, rain on window
-image: ComfyUI accepted (status: 200 OK)
-```
-
-Both lines are reported, so a picture that came out wrong can be read back against the prompt that caused it. If the aside fails — the model answers in prose, or says nothing — the reply is passed through as the prompt instead, with the reason. No image at all is worse than a poor one.
-
-The scene arrives as a literal prompt, so the usual literal behavior applies: the character's `?APPAREL`, `?ENVIRONMENT`, and `?PROMPT` defaults are suppressed for that generation. That is mostly what you want, since the scene states the clothing and the place itself — but it also drops a `?PROMPT` subject count, so put one in the `/image` inputs when it matters:
+It is **off until you turn it on**, because nothing about a conversation says it wants pictures, and a generation spends GPU time on the ComfyUI backend. Naming inputs turns a mode on:
 
 ```text
 > /image ill "solo, 1girl"
+(image generation on: ill solo, 1girl)
 ```
 
-The matching `?!PROMPT` negative is untouched, since channels resolve separately.
+The inputs are the whole setting, and a bare command turns its mode off. Only one mode is on at a time — turning one on turns the other off, so a reply is never drawn twice:
+
+```text
+> /comic ill "solo, 1girl"
+(comic generation on: ill solo, 1girl · image generation off)
+> /comic
+(comic generation off)
+```
+
+The header shows what is set (`/comic - ill solo, 1girl`), so the setting steering every picture stays on screen. Each picture is one `evoke image` composition: the inputs you named, the `.evoke` files the chat resolved, and a small `.evoke` document written for that picture (see [below](#how-a-reply-becomes-a-picture)).
+
+The inputs are where you steer the picture — a pipeline file, a shot file, a LoRA, an `x2` batch count: anything [`evoke image`](image.md) accepts. `IMAGE`, `LORA`, and `DETAILER` settings layer per key with the last writer winning, so a pipeline file you name here sets the sampler, while `NAME` stays singular and the character file's wins, which keeps the output directory named for the character. The chat's files are passed as the resolved **files**, not the selectors you typed: a selector re-resolved here could roll a different file than the one the character is being played from.
+
+The setting is stored with the conversation, so resuming one opens with the same inputs already set — nothing is drawn on resume, since nothing new has been said; the next reply draws. `/reset` clears the dialogue but keeps the setting, and `--new` opens with pictures off. Changing the setting draws the reply already on screen again, so a new pipeline or shot file can be judged against the scene you are looking at rather than the next one.
+
+### How a reply becomes a picture
+
+A chat reply is narration — sentences, negation, emotion, everything an image prompt should not contain. So the reply is not the prompt. After each reply, chat asks the model one **storyboard** aside: a separate request, under its own system prompt, over the last few turns, that cuts the reply into pictures. Nothing about it is recorded — no turn is added, the stored transcript is untouched — because a question about the scene answered in the character's voice would change every reply after it. It is one request, answered in one pass, for both modes.
+
+**The storyboard starts from the character's files.** The request carries what the composition already draws — the merged `APPEARANCE`, `APPAREL`, and `ENVIRONMENT`, defaults included — and the model works from it:
+
+- **appearance** is reference. The files keep drawing it, so the storyboard does not restate it; a change the story makes for the moment (hair let down, wet hair) goes in that picture's tags.
+- **apparel** and **environment** are a starting point the storyboard carries forward **complete**: the whole outfit and the whole setting, with only what the transcript changes applied — a jacket taken off, a move to another room. When nothing changed, they come back unchanged.
+
+For each picture the storyboard returns an **action** — what is happening, as a short plain phrase ("she slides a manila folder across the desk toward you") — and **tags** for what is visible: expression, pose, hands, the objects involved, the light. The action leads the prompt: the character's files already describe how they look, so tags alone tend to draw a portrait, and the action is what the picture is for.
+
+**The look carries on.** Where the story leaves the outfit and setting becomes the starting point for the next reply, and is stored with the conversation. A change made ten turns ago still holds, even though the storyboard only reads the last few; `/reset` returns to the character's files.
+
+Each picture is written as a small `.evoke` document and passed to `evoke image` like any other file:
+
+```evoke
+PROMPT
+    pov, upper body, she slides a manila folder across the desk toward you, desk, folder
+
+APPAREL
+    cream silk blouse
+```
+
+`APPAREL` and `ENVIRONMENT` appear in it only where the story has moved them away from the character's files. Unchanged, the files keep supplying them exactly as they would for `evoke image`; changed, the story's version is explicit and replaces the character's `?APPAREL` or `?ENVIRONMENT` default. The picture is a document rather than a [literal prompt](image.md#literal-prompts) on purpose: a literal claims to state its own clothing and place, so it suppresses those defaults even when it says nothing about either — and draws the character with nothing on.
+
+`PROMPT` is always explicit, so a character's `?PROMPT` subject count drops out. Put one in the inputs when it matters, as in `/image ill "solo, 1girl"`; the matching `?!PROMPT` negative is untouched, since channels resolve separately.
+
+Two limits follow from the format. An **explicit** `APPEARANCE` cannot be replaced, only added to, so a lasting change to how a character looks competes with the file rather than replacing it; a character meant to change should carry those traits as `?APPEARANCE`. And the story's outfit replaces an `?APPAREL` default but would only add to an explicit `APPAREL`, which is one more reason a character's outfit belongs in `?APPAREL`.
+
+The storyboard is printed before anything is drawn, so a picture that came out wrong can be read back against what it was asked for. Apparel and environment are shown only where the story has changed them:
+
+```text
+scene 1/2: she hangs her coat by the door, doorway, rain, streetlight
+scene 2/2: she sits on the couch, blanket, lamplight · apparel: grey sweater, jeans
+image 1/2: ComfyUI accepted (status: 200 OK)
+image 2/2: ComfyUI accepted (status: 200 OK)
+```
+
+### Scene images
+
+With `/image`, a reply is usually one moment and one image. When it covers more than one thing happening — the action, the place, or the focus visibly changes — it becomes up to **three** images, all queued at once. Framing is left out of the storyboard: every image takes its framing from your composition (a character's `?PROMPT`, or a shot file in the inputs), so the moments differ in what is happening, not in the camera.
+
+If the storyboard fails — the model answers in prose, or says nothing — the reply itself is drawn instead, in the look the story had reached, with the reason. No image at all is worse than a poor one. Generation is fire and forget: the conversation never waits on it, and the result arrives in the log whenever ComfyUI answers. Images land wherever `evoke image` puts them; browse them with `evoke view`. Their documents are kept in `~/.evoke/scenes/<character>/`.
+
+### Comic pages
+
+With `/comic`, the storyboard cuts the reply into **1 to 4 panels** the way a comic artist would: one per beat, favoring the moments where someone *does* something and the lines that matter most, and leaving out filler. A panel can be pure action with no words. On top of what every picture gets, a panel has:
+
+- **a shot** — the framing. Wider framings that show the action and the place are preferred, and `close-up` is kept for reactions; a page where every panel has the same framing does not read as a comic. When a character does something to or toward you, the shot is your point of view (`pov`).
+- **dialogue** — at most two pieces of lettering, each as speech, thought, or a narration caption.
+
+**The words are abridged from the reply, never written.** A whole spoken paragraph does not fit a balloon, so the storyboard cuts each line to about fifteen words, marking a cut with "…", but it may only cut: every word of a balloon must appear in the reply, in the reply's order. A line that adds, changes, or reorders a word is dropped, as is one over twenty words, so a page never puts a line in the character's mouth that the conversation does not contain.
+
+Chat waits for the panels, downloads them, lays them out, and letters them. The page is reported when it is written:
+
+```text
+panel 1: wide shot, she leans on the railing, railing, wind · caption "She leans on the railing..."
+panel 2: close-up, she smirks, smirk · speech "You came."
+comic: /path/to/output/comics/gem/20261129_211502.png
+```
+
+Pages go in a `comics/<character>/` directory inside the image output directory (`evoke settings set output_path`), so `evoke view` shows them with everything else. Without one, they go in `~/.evoke/comics/`. Each page is written next to a `.json` file that records the storyboard and the panel art, which is kept under `tmp/` there with each panel's `panel.evoke` (the viewer skips it — the backend's own copy is already in your output).
+
+The layout follows the panel count and the art's shape. Wide art stacks into rows — two panels one over the other, three as a wide strip over a pair — and tall art sits side by side; four panels make two rows. Widths are uneven and gutters are tilted, alternating direction, so panels are slanted quadrilaterals rather than a ruled grid.
+
+Balloons hang from the top corners of each panel, alternating left and right in reading order, each under half the panel's width so the top middle — usually the subject's face — stays clear. Lettering is one size across the page and shrinks only where a panel cannot fit its lines in the top 45% of its height; a line that still does not fit is not lettered.
+
+A page costs one generation per panel plus the storyboard, so it arrives a while after the reply. The conversation never waits on it. If a panel fails, the page is drawn from the ones that worked, and the failure is reported. A storyboard that fails draws no page, since there are no panels to letter.
 
 ### What it costs
 
-The aside is one short request at a low temperature with a small output cap, and it runs while you are reading the reply — the backend is idle at that moment, and the conversation never waits on it. Measured against `mlx_lm.server` on a 4-bit 27B model: **~1s for ~20 tokens** once the prefix is cached. It carries **no seed**, which matters more than it looks: `mlx_lm.server` only batches a request into a generation already running when it has none, so a seed here would make the aside queue behind your next message instead of decoding alongside it.
+The storyboard is one short request at a low temperature with a capped output, and it runs while you are reading the reply — the backend is idle at that moment, and the conversation never waits on it. It carries **no seed**, which matters more than it looks: `mlx_lm.server` only batches a request into a generation already running when it has none, so a seed here would make the storyboard queue behind your next message instead of decoding alongside it.
 
 ## Spoken replies
 

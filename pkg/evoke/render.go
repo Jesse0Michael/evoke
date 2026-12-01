@@ -120,5 +120,13 @@ func Render(c *Composition) string {
 		b.WriteString("\n")
 	}
 
+	if c.Mesh != nil {
+		b.WriteString("MESH\n")
+		for _, k := range slices.Sorted(maps.Keys(c.Mesh.Settings)) {
+			fmt.Fprintf(&b, "    %s = %s\n", k, c.Mesh.Settings[k])
+		}
+		b.WriteString("\n")
+	}
+
 	return strings.TrimRight(b.String(), "\n") + "\n"
 }

@@ -53,6 +53,11 @@ type AudioConfig struct {
 	Instructions []string
 }
 
+// MeshConfig holds the resolved settings for the MESH declaration.
+type MeshConfig struct {
+	Settings map[string]string
+}
+
 // KnowledgeSource holds the resolved configuration for a KNOWLEDGE declaration.
 type KnowledgeSource struct {
 	Argument string            // the DB filename (e.g., "lore.db")
@@ -75,6 +80,7 @@ type Composition struct {
 	Detailers   []DetailerConfig
 	Chat        *ChatConfig       // Resolved CHAT configuration, nil when no CHAT declaration contributes
 	Audio       *AudioConfig      // Resolved AUDIO configuration, nil when no AUDIO declaration contributes
+	Mesh        *MeshConfig       // Resolved MESH configuration, nil when no MESH declaration contributes
 	Knowledge   []KnowledgeSource // Resolved KNOWLEDGE declarations
 	Sources     []string          // Source file paths of merged documents
 	Inputs      []string          // Original CLI input arguments
@@ -144,6 +150,7 @@ func Merge(docs []*Document) *Composition {
 	comp.Detailers = resolveDetailerConfigs(contributions)
 	comp.Chat = resolveChatConfig(contributions)
 	comp.Audio = resolveAudioConfig(contributions)
+	comp.Mesh = resolveMeshConfig(contributions)
 	comp.Knowledge = resolveKnowledgeSources(contributions)
 
 	return comp
@@ -169,6 +176,17 @@ func resolveAudioConfig(contributions map[channelKey][]contribution) *AudioConfi
 	}
 	settings, _, text := resolveStructuredChannel(contribs)
 	return &AudioConfig{Settings: settings, Instructions: text}
+}
+
+// resolveMeshConfig resolves the singular MESH declaration into a MeshConfig.
+// It returns nil when no MESH declaration (explicit or default) contributes.
+func resolveMeshConfig(contributions map[channelKey][]contribution) *MeshConfig {
+	contribs := contributions[channelKey{name: "MESH"}]
+	if len(contribs) == 0 {
+		return nil
+	}
+	settings, _, _ := resolveStructuredChannel(contribs)
+	return &MeshConfig{Settings: settings}
 }
 
 // resolveKnowledgeSources resolves all KNOWLEDGE declarations into KnowledgeSource values.

@@ -119,8 +119,11 @@ type Plan struct {
 	Knowledge    []knowledge.Config // RAG knowledge bases from KNOWLEDGE declarations
 	// Stream shows a reply as it generates. nil leaves the choice to local
 	// settings and the command line.
-	Stream      *bool
-	Display     Display
+	Stream  *bool
+	Display Display
+	// Picture is what the character's files say the renderer draws: where the
+	// /image and /comic storyboards start from.
+	Picture     Picture
 	Sources     []string
 	Diagnostics []string
 }
@@ -301,6 +304,14 @@ func Compile(comp *evoke.Composition, trusted TrustedConfig) (*Plan, error) {
 		Backend:       plan.Backend,
 		Model:         cmpOr(plan.Model, "(backend default)"),
 		ContextWindow: plan.History.ContextWindow,
+	}
+
+	plan.Picture = Picture{
+		Appearance: strings.Join(comp.Appearance.Positive, ", "),
+		Look: Look{
+			Apparel:     strings.Join(comp.Apparel.Positive, ", "),
+			Environment: strings.Join(comp.Environment.Positive, ", "),
+		},
 	}
 
 	plan.Diagnostics = append(plan.Diagnostics, s.unused()...)

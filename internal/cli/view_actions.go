@@ -60,7 +60,7 @@ func appleScriptString(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 }
 
-// runEvokeImageCommand runs an image-in subcommand (edit, paint) for source
+// runEvokeImageCommand runs an image-in subcommand (edit, paint, mesh) for source
 // with args, returning what it reported.
 func runEvokeImageCommand(cmd, source string, args []string) (string, error) {
 	return runEvokeSelf(context.Background(), append([]string{cmd, "-i", source}, args...))
