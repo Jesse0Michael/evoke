@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -244,8 +243,11 @@ const (
 	discoverBrowse discoverMode = iota
 	// discoverPrompt collects the tags for `evoke tag add` on the controls row.
 	discoverPrompt
-	// discoverBucketPrompt collects the mode and source filters for a bucket.
+	// discoverBucketPrompt collects the optional tag filters for a bucket.
 	discoverBucketPrompt
+	// discoverBucketReview shows the images a bucket would take in the viewer's
+	// layout until the user accepts or cancels.
+	discoverBucketReview
 )
 
 // detailCacheLimit bounds the parsed-detail cache, matching the viewer's own
@@ -300,7 +302,10 @@ type discoverModel struct {
 	// bucketDir is where buckets of images are moved to; empty when no output
 	// directory is configured.
 	bucketDir string
-	rng       *rand.Rand
+	// review is the viewer's own panes over every image that matches, in spread
+	// order. The first bucketSize are the bucket; the rest are the replacements,
+	// in the order they step up when one is removed.
+	review viewModel
 }
 
 func newDiscoverModel(tree *discoverNode, roots []sourceRoot, sources sourceIndex) discoverModel {
@@ -314,7 +319,6 @@ func newDiscoverModel(tree *discoverNode, roots []sourceRoot, sources sourceInde
 		size:        func() (int, int) { return 120, 40 },
 		out:         io.Discard,
 		runTag:      func(string, []string) (string, error) { return "", nil },
-		rng:         rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())),
 	}
 }
 
@@ -413,6 +417,11 @@ func (m *discoverModel) pollSources() {
 func (m *discoverModel) handle(ev event) bool {
 	m.errMsg, m.noteMsg = "", ""
 
+	if m.mode == discoverBucketReview {
+		m.reviewBucket(ev)
+		return false
+	}
+
 	if ev.wheel != 0 {
 		m.details.scroll(ev.wheel * wheelLines)
 		return false
@@ -424,7 +433,7 @@ func (m *discoverModel) handle(ev event) bool {
 			m.mode, m.promptInput = discoverBrowse, ""
 		case "enter":
 			if m.mode == discoverBucketPrompt {
-				m.submitBucket()
+				m.startBucketReview()
 			} else {
 				m.submitTag()
 			}
@@ -701,6 +710,10 @@ func (m *discoverModel) paint() {
 	if m.treeWidth == 0 {
 		return
 	}
+	if m.mode == discoverBucketReview {
+		m.paintBucketReview()
+		return
+	}
 
 	var b strings.Builder
 	b.WriteString(cursorHide)
@@ -859,7 +872,7 @@ func (m *discoverModel) controlsBar() string {
 // promptLabel names the command being collected for.
 func (m *discoverModel) promptLabel() string {
 	if m.mode == discoverBucketPrompt {
-		return "bucket (linear|random|spread) [source …] [-source …] ▸ "
+		return "bucket ▸ "
 	}
 	return "tag ▸ "
 }

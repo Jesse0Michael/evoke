@@ -1,41 +1,44 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jesse0michael/evoke/pkg/evoke"
 )
 
-func TestParseBucketRequest(t *testing.T) {
+func TestParseBucketFilters(t *testing.T) {
 	tests := []struct {
 		name      string
 		line      string
-		expected  bucketRequest
+		expected  []evoke.Selector
 		wantError bool
 	}{
-		{name: "linear", line: "linear", expected: bucketRequest{mode: bucketLinear}},
-		{name: "abbreviated random", line: "r", expected: bucketRequest{mode: bucketRandom}},
-		{name: "spread is case-insensitive", line: "Spread", expected: bucketRequest{mode: bucketSpread}},
+		{name: "blank means no filter", line: "  "},
 		{
-			name:     "required and excluded sources",
-			line:     "s gem.evoke -nude kreat -butt.evoke",
-			expected: bucketRequest{mode: bucketSpread, require: []string{"gem", "kreat"}, exclude: []string{"nude", "butt"}},
+			name:     "tags and file names, with or without the extension",
+			line:     "gem kreat.evoke",
+			expected: []evoke.Selector{{Tags: []string{"gem"}, Raw: "gem"}, {Tags: []string{"kreat"}, Raw: "kreat"}},
 		},
-		{name: "a bare dash is ignored", line: "l -", expected: bucketRequest{mode: bucketLinear}},
-		{name: "unknown mode", line: "gem", wantError: true},
-		{name: "blank", line: "  ", wantError: true},
+		{
+			name:     "a selector requires every tag",
+			line:     "gem+night",
+			expected: []evoke.Selector{{Tags: []string{"gem", "night"}, Raw: "gem+night"}},
+		},
+		{name: "an empty tag is rejected", line: "gem+", wantError: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req, err := parseBucketRequest(tt.line)
+			filters, err := parseBucketFilters(tt.line)
 
-			require.Equal(t, tt.expected, req)
+			require.Equal(t, tt.expected, filters)
 			require.Equal(t, tt.wantError, err != nil)
 		})
 	}
@@ -53,60 +56,35 @@ func numberedImages(characters []string, n int) []string {
 	return images
 }
 
-func TestPickBucket(t *testing.T) {
+func TestSpreadOrder(t *testing.T) {
 	tests := []struct {
 		name     string
 		images   []string
-		mode     bucketMode
 		expected []string
 	}{
 		{
-			name:     "linear takes the newest bucketSize",
+			name:     "one character keeps its order",
 			images:   numberedImages([]string{"aria"}, 25),
-			mode:     bucketLinear,
-			expected: numberedImages([]string{"aria"}, 20),
+			expected: numberedImages([]string{"aria"}, 25),
 		},
 		{
-			name:     "fewer than bucketSize are all taken",
-			images:   numberedImages([]string{"aria"}, 3),
-			mode:     bucketLinear,
-			expected: numberedImages([]string{"aria"}, 3),
-		},
-		{
-			name:   "random draws bucketSize in seeded order",
-			images: numberedImages([]string{"aria"}, 25),
-			mode:   bucketRandom,
-			expected: []string{
-				"/out/aria/aria-6.png", "/out/aria/aria-24.png", "/out/aria/aria-11.png", "/out/aria/aria-4.png",
-				"/out/aria/aria-22.png", "/out/aria/aria-12.png", "/out/aria/aria-16.png", "/out/aria/aria-17.png",
-				"/out/aria/aria-14.png", "/out/aria/aria-8.png", "/out/aria/aria-21.png", "/out/aria/aria-2.png",
-				"/out/aria/aria-13.png", "/out/aria/aria-7.png", "/out/aria/aria-23.png", "/out/aria/aria-25.png",
-				"/out/aria/aria-3.png", "/out/aria/aria-9.png", "/out/aria/aria-10.png", "/out/aria/aria-1.png",
-			},
-		},
-		{
-			name: "spread deals one per character per round",
-			// 15 of aria against 3 each of beta and cara: the first three
-			// rounds hold all three characters, then aria fills the rest.
+			name: "characters take turns until the one with the most runs on alone",
+			// 3 each of beta and cara against 15 of aria: the first three
+			// rounds hold all three characters, then aria runs on alone.
 			images: append(numberedImages([]string{"beta", "cara"}, 3), numberedImages([]string{"aria"}, 15)...),
-			mode:   bucketSpread,
 			expected: []string{
-				"/out/cara/cara-2.png", "/out/beta/beta-2.png", "/out/aria/aria-13.png",
-				"/out/cara/cara-1.png", "/out/beta/beta-3.png", "/out/aria/aria-11.png",
-				"/out/cara/cara-3.png", "/out/beta/beta-1.png", "/out/aria/aria-1.png",
-				"/out/aria/aria-14.png", "/out/aria/aria-4.png", "/out/aria/aria-10.png", "/out/aria/aria-12.png",
-				"/out/aria/aria-6.png", "/out/aria/aria-9.png", "/out/aria/aria-5.png", "/out/aria/aria-15.png",
-				"/out/aria/aria-3.png", "/out/aria/aria-2.png", "/out/aria/aria-7.png",
+				"/out/beta/beta-1.png", "/out/cara/cara-1.png", "/out/aria/aria-1.png",
+				"/out/beta/beta-2.png", "/out/cara/cara-2.png", "/out/aria/aria-2.png",
+				"/out/beta/beta-3.png", "/out/cara/cara-3.png", "/out/aria/aria-3.png",
+				"/out/aria/aria-4.png", "/out/aria/aria-5.png", "/out/aria/aria-6.png", "/out/aria/aria-7.png",
+				"/out/aria/aria-8.png", "/out/aria/aria-9.png", "/out/aria/aria-10.png", "/out/aria/aria-11.png",
+				"/out/aria/aria-12.png", "/out/aria/aria-13.png", "/out/aria/aria-14.png", "/out/aria/aria-15.png",
 			},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rng := rand.New(rand.NewPCG(1, 2))
-
-			result := pickBucket(tt.images, tt.mode, rng)
-
-			require.Equal(t, tt.expected, result)
+			require.Equal(t, tt.expected, spreadOrder(tt.images))
 		})
 	}
 }
@@ -182,87 +160,204 @@ func TestMoveToBucket(t *testing.T) {
 	}
 }
 
-// TestDiscoverModelBucketPrompt drives b, a typed line, and enter against a
-// real source index, checking which images end up in the bucket.
+// TestDiscoverModelBucketPrompt drives b, a typed filter, and enter against a
+// real source index and real .evoke files, checking which images end up in
+// the bucket.
 func TestDiscoverModelBucketPrompt(t *testing.T) {
+	// aria has 12 gem and 3 kreat images, beta 12 gem; within a source the
+	// -01 image is the newest.
+	spread := []string{}
+	for _, character := range []string{"aria", "beta"} {
+		for i := 1; i <= 10; i++ {
+			spread = append(spread, fmt.Sprintf("%s-gem-%02d.png", character, i))
+		}
+	}
+
+	// Removing the first image swaps in the next one in spread order: aria's
+	// 11th, since aria and beta alternate.
+	dropped := slices.DeleteFunc(slices.Clone(spread), func(name string) bool { return name == "aria-gem-01.png" })
+	dropped = append(dropped, "aria-gem-11.png")
+	slices.Sort(dropped)
+
 	tests := []struct {
 		name     string
+		keys     []string
 		line     string
-		selected int
+		after    []string
 		expected map[string][]string
-		wantErr  string
-		wantNote string
+		wantMode discoverMode
+		wantIdx  int
+		// wantReviewErr is the message on the review's own status bar.
+		wantReviewErr string
+		wantErr       string
+		// wantScreen is text the frame must contain.
+		wantScreen string
+		// wantGone and wantKept are output images that must be deleted or
+		// still on disk.
+		wantGone, wantKept []string
 	}{
 		{
-			name:     "a directory buckets every file beneath it",
-			line:     "linear",
-			expected: map[string][]string{"characters-001": {"aria-gem.png", "aria-kreat.png", "beta-gem.png"}},
-			wantNote: "moved 3 to {buckets}/characters-001",
+			name:       "enter shows the images without moving them",
+			wantMode:   discoverBucketReview,
+			wantScreen: "[1/20 +7]\033[0m  aria/aria-gem-01.png",
 		},
 		{
-			name:     "a file buckets only its own images",
-			line:     "l",
-			selected: 1,
-			expected: map[string][]string{"alpha-001": {"alpha.png"}},
-			wantNote: "moved 1 to {buckets}/alpha-001",
+			name:     "right and left step through the images",
+			after:    []string{"right", "right", "right", "left"},
+			wantMode: discoverBucketReview,
+			wantIdx:  2,
 		},
 		{
-			name:     "a required source narrows the selection",
-			line:     "l gem",
-			expected: map[string][]string{"characters-001": {"aria-gem.png", "beta-gem.png"}},
-			wantNote: "moved 2 to {buckets}/characters-001",
+			name:     "left stops at the first image",
+			after:    []string{"left"},
+			wantMode: discoverBucketReview,
 		},
 		{
-			name:     "an excluded source removes its images",
-			line:     "l -gem",
-			expected: map[string][]string{"characters-001": {"aria-kreat.png"}},
-			wantNote: "moved 1 to {buckets}/characters-001",
+			name:     "right stops at the last image",
+			after:    slices.Repeat([]string{"right"}, bucketSize+5),
+			wantMode: discoverBucketReview,
+			wantIdx:  bucketSize - 1,
 		},
 		{
-			name:     "nothing left to bucket",
-			line:     "l gem -gem",
-			expected: map[string][]string{},
-			wantErr:  "no images to bucket",
+			name:       "remove keeps the position on the image that took its place",
+			after:      []string{"right", "r"},
+			wantMode:   discoverBucketReview,
+			wantIdx:    1,
+			wantScreen: "[2/20 +6]",
 		},
 		{
-			name:     "an unknown mode is reported",
-			line:     "sideways",
-			expected: map[string][]string{},
-			wantErr:  `unknown bucket mode "sideways": use linear, random or spread`,
+			name:     "a removed image is replaced, never offered again, and stays on disk",
+			after:    []string{"r", "b"},
+			expected: map[string][]string{"characters-001": dropped},
+			wantKept: []string{"aria/aria-gem-01.png"},
 		},
 		{
-			name:     "a blank line cancels",
-			line:     "",
-			expected: map[string][]string{},
+			// 27 images match and the bucket holds 20, so seven can be swapped in.
+			name:          "remove is refused once nothing is left to take its place",
+			after:         slices.Repeat([]string{"r"}, 8),
+			wantMode:      discoverBucketReview,
+			wantReviewErr: "no more images to replace it",
+		},
+		{
+			name:     "d twice deletes the image and fills its place",
+			after:    []string{"d", "d", "b"},
+			expected: map[string][]string{"characters-001": dropped},
+			wantGone: []string{"aria/aria-gem-01.png"},
+		},
+		{
+			name:     "any other key after d cancels the delete",
+			after:    []string{"d", "x"},
+			wantMode: discoverBucketReview,
+			wantKept: []string{"aria/aria-gem-01.png"},
+		},
+		{
+			name:          "delete is refused once nothing is left to take its place",
+			after:         append(slices.Repeat([]string{"r"}, 7), "d", "d"),
+			wantMode:      discoverBucketReview,
+			wantReviewErr: "no more images to replace it",
+			wantKept:      []string{"beta/beta-gem-04.png"},
+		},
+		{
+			name:     "any other key cancels",
+			after:    []string{"right", "x"},
+			wantMode: discoverBrowse,
+		},
+		{
+			name:     "b again spreads evenly across the directory's characters",
+			after:    []string{"right", "b"},
+			expected: map[string][]string{"characters-001": spread},
+		},
+		{
+			name:     "a file name keeps only images made from it",
+			line:     "gem",
+			after:    []string{"b"},
+			expected: map[string][]string{"characters-001": spread},
+		},
+		{
+			name:     "a tag on the pipeline files matches both",
+			line:     "pipeline",
+			after:    []string{"b"},
+			expected: map[string][]string{"characters-001": spread},
+		},
+		{
+			name:    "too few matching images is rejected",
+			line:    "kreat",
+			wantErr: "only 3 matching images, a bucket needs 20",
+		},
+		{
+			name:    "a file with too few images of its own is rejected",
+			keys:    []string{"right"},
+			wantErr: "only 15 matching images, a bucket needs 20",
+		},
+		{
+			name:    "a filter nothing carries is reported",
+			line:    "nope",
+			wantErr: `no file is tagged "nope"`,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("EVOKE_HOME", t.TempDir())
-			out := t.TempDir()
-			for _, dir := range []string{"aria", "beta", "alpha"} {
+			root, out := t.TempDir(), t.TempDir()
+			for path, tags := range map[string]string{
+				"characters/aria.evoke": "character",
+				"characters/beta.evoke": "character",
+				"pipelines/gem.evoke":   "pipeline",
+				"pipelines/kreat.evoke": "pipeline",
+			} {
+				full := filepath.Join(root, path)
+				require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+				require.NoError(t, os.WriteFile(full, []byte("TAGS\n    "+tags+"\n\nNAME\n    test\n"), 0o644))
+			}
+			for _, dir := range []string{"aria", "beta"} {
 				require.NoError(t, os.MkdirAll(filepath.Join(out, dir), 0o755))
 			}
-			writeSourceImage(t, filepath.Join(out, "aria"), "aria-gem.png", []string{"characters/aria.evoke", "pipelines/gem.evoke"}, 3*time.Minute)
-			writeSourceImage(t, filepath.Join(out, "aria"), "aria-kreat.png", []string{"characters/aria.evoke", "pipelines/kreat.evoke"}, 2*time.Minute)
-			writeSourceImage(t, filepath.Join(out, "beta"), "beta-gem.png", []string{"characters/beta.evoke", "pipelines/gem.evoke"}, time.Minute)
-			writeSourceImage(t, filepath.Join(out, "alpha"), "alpha.png", []string{"alpha.evoke"}, time.Minute)
+			for i := 1; i <= 12; i++ {
+				age := time.Duration(i) * time.Minute
+				writeSourceImage(t, filepath.Join(out, "aria"), fmt.Sprintf("aria-gem-%02d.png", i), []string{"characters/aria.evoke", "pipelines/gem.evoke"}, age)
+				writeSourceImage(t, filepath.Join(out, "beta"), fmt.Sprintf("beta-gem-%02d.png", i), []string{"characters/beta.evoke", "pipelines/gem.evoke"}, age+30*time.Second)
+			}
+			for i := 1; i <= 3; i++ {
+				writeSourceImage(t, filepath.Join(out, "aria"), fmt.Sprintf("aria-kreat-%02d.png", i), []string{"characters/aria.evoke", "pipelines/kreat.evoke"}, time.Hour+time.Duration(i)*time.Minute)
+			}
 
-			m := newDiscoverModel(syntheticTree(), []sourceRoot{{Path: "/root"}}, testSourceIndex(t, out))
+			roots := []sourceRoot{{Path: root}}
+			m := newDiscoverModel(buildDiscoverTree(roots), roots, testSourceIndex(t, out))
+			var screen bytes.Buffer
+			m.out = &screen
 			m.bucketDir = filepath.Join(out, "buckets")
 			require.NoError(t, os.MkdirAll(m.bucketDir, 0o755))
-			m.current().idx = tt.selected
 
-			events := []event{{key: "b"}}
+			var events []event
+			for _, key := range tt.keys {
+				events = append(events, event{key: key})
+			}
+			events = append(events, event{key: "b"})
 			for _, r := range tt.line {
 				events = append(events, event{key: string(r)})
 			}
-			m = discoverPress(m, append(events, event{key: "enter"})...)
+			events = append(events, event{key: "enter"})
+			for _, key := range tt.after {
+				events = append(events, event{key: key})
+			}
+			m = discoverPress(m, events...)
 
-			require.Equal(t, discoverBrowse, m.mode)
+			expected := tt.expected
+			if expected == nil {
+				expected = map[string][]string{}
+			}
+			require.Contains(t, screen.String(), tt.wantScreen)
+			require.Equal(t, tt.wantMode, m.mode)
+			require.Equal(t, tt.wantIdx, m.review.idx)
+			require.Equal(t, tt.wantReviewErr, m.review.errMsg)
 			require.Equal(t, tt.wantErr, m.errMsg)
-			require.Equal(t, strings.ReplaceAll(tt.wantNote, "{buckets}", m.bucketDir), m.noteMsg)
-			require.Equal(t, tt.expected, listBuckets(t, m.bucketDir))
+			require.Equal(t, expected, listBuckets(t, m.bucketDir))
+			for _, image := range tt.wantGone {
+				require.NoFileExists(t, filepath.Join(out, image))
+			}
+			for _, image := range tt.wantKept {
+				require.FileExists(t, filepath.Join(out, image))
+			}
 		})
 	}
 }

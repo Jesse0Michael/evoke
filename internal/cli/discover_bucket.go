@@ -2,75 +2,60 @@ package cli
 
 import (
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/jesse0michael/evoke/pkg/evoke"
 )
 
 // bucketSize is how many images one bucket holds: the most Civitai accepts in
 // a single post, so a bucket is one post's worth of images.
 const bucketSize = 20
 
-// bucketMode decides which of the matching images go into a bucket.
-type bucketMode int
-
-const (
-	// bucketLinear takes the newest images first, the order the image pane
-	// steps through with [ and ].
-	bucketLinear bucketMode = iota
-	bucketRandom
-	// bucketSpread deals one image per character in turn, so a post shows as
-	// many characters as the matching images allow.
-	bucketSpread
-)
-
-// bucketRequest is the bucket prompt parsed: a mode, then source file names
-// every image must have been made from, or with a leading "-", must not.
-type bucketRequest struct {
-	mode    bucketMode
-	require []string
-	exclude []string
+// parseBucketFilters reads the prompt line as selectors — tags, or file names,
+// which are implicit tags. A name may be typed with or without .evoke.
+func parseBucketFilters(line string) ([]evoke.Selector, error) {
+	var filters []evoke.Selector
+	for _, word := range strings.Fields(line) {
+		sel, err := evoke.ParseSelector(strings.TrimSuffix(word, ".evoke"))
+		if err != nil {
+			return nil, err
+		}
+		filters = append(filters, sel)
+	}
+	return filters, nil
 }
 
-// parseBucketRequest reads the prompt line. Modes may be abbreviated to their
-// first letter, and a source name may be typed with or without .evoke.
-func parseBucketRequest(line string) (bucketRequest, error) {
-	words := strings.Fields(line)
-	if len(words) == 0 {
-		return bucketRequest{}, fmt.Errorf("no mode given")
-	}
-
-	var req bucketRequest
-	switch strings.ToLower(words[0]) {
-	case "linear", "l":
-		req.mode = bucketLinear
-	case "random", "r":
-		req.mode = bucketRandom
-	case "spread", "s":
-		req.mode = bucketSpread
-	default:
-		return bucketRequest{}, fmt.Errorf("unknown bucket mode %q: use linear, random or spread", words[0])
-	}
-
-	for _, w := range words[1:] {
-		if name, ok := strings.CutPrefix(w, "-"); ok {
-			if name = strings.TrimSuffix(name, ".evoke"); name != "" {
-				req.exclude = append(req.exclude, name)
-			}
+// filesMatching lists every file in the tree that sel selects, by its TAGS or
+// its own file name.
+func filesMatching(tree *discoverNode, sel evoke.Selector) []string {
+	var matched []string
+	for _, path := range evokeFilesUnder(tree) {
+		data, err := os.ReadFile(path) //nolint:gosec // path comes from the discover tree
+		if err != nil {
 			continue
 		}
-		req.require = append(req.require, strings.TrimSuffix(w, ".evoke"))
+		doc, err := evoke.Parse(data)
+		if err != nil {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSuffix(filepath.Base(path), ".evoke"))
+		doc.Metadata.Tags = append(doc.Metadata.Tags, name)
+		if evoke.MatchSelector(doc, sel) {
+			matched = append(matched, path)
+		}
 	}
-	return req, nil
+	return matched
 }
 
 // bucketCandidates is every output image made from node — the file itself, or
-// any file beneath a directory — that passes req's source filters and is not
-// already in a bucket under skipDir, newest first.
-func bucketCandidates(idx sourceIndex, roots []sourceRoot, node *discoverNode, req bucketRequest, skipDir string) []string {
+// any file beneath a directory — that was also made from a file matching each
+// filter and is not already in a bucket under skipDir, newest first.
+func bucketCandidates(idx sourceIndex, roots []sourceRoot, tree, node *discoverNode, filters []evoke.Selector, skipDir string) ([]string, error) {
 	modTimes := map[string]int64{}
 	for _, file := range evokeFilesUnder(node) {
 		for _, image := range idx.imagesFor(file, roots) {
@@ -85,17 +70,21 @@ func bucketCandidates(idx sourceIndex, roots []sourceRoot, node *discoverNode, r
 		}
 	}
 
-	for _, name := range req.require {
-		named := imageSet(idx.imagesNamed(name))
-		for image := range modTimes {
-			if !named[image] {
-				delete(modTimes, image)
+	for _, filter := range filters {
+		files := filesMatching(tree, filter)
+		if len(files) == 0 {
+			return nil, fmt.Errorf("no file is tagged %q", filter.Raw)
+		}
+		madeFrom := map[string]bool{}
+		for _, file := range files {
+			for _, image := range idx.imagesFor(file, roots) {
+				madeFrom[image] = true
 			}
 		}
-	}
-	for _, name := range req.exclude {
-		for _, image := range idx.imagesNamed(name) {
-			delete(modTimes, image)
+		for image := range modTimes {
+			if !madeFrom[image] {
+				delete(modTimes, image)
+			}
 		}
 	}
 
@@ -110,7 +99,7 @@ func bucketCandidates(idx sourceIndex, roots []sourceRoot, node *discoverNode, r
 		}
 		return a < b
 	})
-	return images
+	return images, nil
 }
 
 // evokeFilesUnder lists node itself when it is a file, or every file anywhere
@@ -126,14 +115,6 @@ func evokeFilesUnder(node *discoverNode) []string {
 	return files
 }
 
-func imageSet(images []string) map[string]bool {
-	set := make(map[string]bool, len(images))
-	for _, image := range images {
-		set[image] = true
-	}
-	return set
-}
-
 // isWithin reports whether path sits anywhere beneath dir. An empty dir
 // contains nothing.
 func isWithin(path, dir string) bool {
@@ -144,51 +125,31 @@ func isWithin(path, dir string) bool {
 	return err == nil && rel != "." && !strings.HasPrefix(rel, "..")
 }
 
-// pickBucket chooses up to bucketSize of images, which arrive newest first.
-//
-// Spread treats an image's directory as its character: the output directory
-// is named by the composition's NAME, which the character file supplies.
-// Characters take turns in a random order, and each one's images are
-// shuffled, so repeated buckets don't keep drawing the same newest images.
-func pickBucket(images []string, mode bucketMode, rng *rand.Rand) []string {
-	n := min(bucketSize, len(images))
-	switch mode {
-	case bucketRandom:
-		picked := make([]string, 0, n)
-		for _, i := range rng.Perm(len(images))[:n] {
-			picked = append(picked, images[i])
+// spreadOrder arranges images, which arrive newest first, so every prefix is
+// an even draw: one image per character in turn, until every image is placed.
+// An image's directory is its character: the output directory is named by the
+// composition's NAME, which the character file supplies. Within each round the
+// character with the newest image goes first.
+func spreadOrder(images []string) []string {
+	var characters []string
+	byCharacter := map[string][]string{}
+	for _, image := range images {
+		dir := filepath.Dir(image)
+		if _, ok := byCharacter[dir]; !ok {
+			characters = append(characters, dir)
 		}
-		return picked
-
-	case bucketSpread:
-		var characters []string
-		byCharacter := map[string][]string{}
-		for _, image := range images {
-			dir := filepath.Dir(image)
-			if _, ok := byCharacter[dir]; !ok {
-				characters = append(characters, dir)
-			}
-			byCharacter[dir] = append(byCharacter[dir], image)
-		}
-		rng.Shuffle(len(characters), func(i, j int) { characters[i], characters[j] = characters[j], characters[i] })
-		for _, c := range characters {
-			group := byCharacter[c]
-			rng.Shuffle(len(group), func(i, j int) { group[i], group[j] = group[j], group[i] })
-		}
-
-		picked := make([]string, 0, n)
-		for round := 0; len(picked) < n; round++ {
-			for _, c := range characters {
-				if group := byCharacter[c]; round < len(group) && len(picked) < n {
-					picked = append(picked, group[round])
-				}
-			}
-		}
-		return picked
-
-	default:
-		return images[:n]
+		byCharacter[dir] = append(byCharacter[dir], image)
 	}
+
+	ordered := make([]string, 0, len(images))
+	for round := 0; len(ordered) < len(images); round++ {
+		for _, c := range characters {
+			if group := byCharacter[c]; round < len(group) {
+				ordered = append(ordered, group[round])
+			}
+		}
+	}
+	return ordered
 }
 
 // moveToBucket moves images into the next numbered bucket for name under root
@@ -241,16 +202,15 @@ func freeBucketPath(dir, base string) string {
 	}
 }
 
-// submitBucket moves one bucket of the selection's images into the bucket
-// directory, reporting where they went. A blank line cancels.
-func (m *discoverModel) submitBucket() {
+// startBucketReview resolves the images a bucket would take for the typed
+// filters and shows them for approval; nothing moves yet. The typed line only
+// narrows which images qualify, and an empty line qualifies them all. A
+// selection with fewer than bucketSize qualifying images is rejected.
+func (m *discoverModel) startBucketReview() {
 	line := m.promptInput
 	m.mode, m.promptInput = discoverBrowse, ""
-	if strings.TrimSpace(line) == "" {
-		return
-	}
 
-	req, err := parseBucketRequest(line)
+	filters, err := parseBucketFilters(line)
 	if err != nil {
 		m.errMsg = err.Error()
 		return
@@ -264,21 +224,137 @@ func (m *discoverModel) submitBucket() {
 		return
 	}
 
-	images := bucketCandidates(m.sources, m.roots, sel, req, m.bucketDir)
-	if len(images) == 0 {
-		m.errMsg = "no images to bucket"
+	images, err := bucketCandidates(m.sources, m.roots, m.stack[0].node, sel, filters, m.bucketDir)
+	if err != nil {
+		m.errMsg = err.Error()
+		return
+	}
+	if len(images) < bucketSize {
+		m.errMsg = fmt.Sprintf("only %d matching images, a bucket needs %d", len(images), bucketSize)
 		return
 	}
 
-	picked := pickBucket(images, req.mode, m.rng)
-	dir, err := moveToBucket(picked, m.bucketDir, strings.TrimSuffix(sel.name, ".evoke"))
-	// Moved images are gone from where the caches remember them, even when a
-	// later move failed.
+	// Buckets sit directly under the output directory.
+	outputDir := filepath.Dir(m.bucketDir)
+	ordered := spreadOrder(images)
+	matches := make([]viewImage, len(ordered))
+	for i, image := range ordered {
+		matches[i] = newViewImage(outputDir, image)
+	}
+
+	m.review = newViewModel(outputDir, matches, bucketSize)
+	m.review.out, m.review.draw, m.review.size = m.out, m.draw, m.size
+	m.review.countMore = true
+	m.review.controls = "\033[1;31m← → browse  r remove  d delete  b again to bucket  any other key cancel\033[0m"
+	m.mode = discoverBucketReview
+	m.clearScreen()
+}
+
+// reviewBucket steps through the picked images, takes one out of the bucket
+// with r or deletes it with d (twice), accepts them all with b, and cancels on
+// any other key.
+func (m *discoverModel) reviewBucket(ev event) {
+	m.review.errMsg = ""
+	if ev.wheel != 0 {
+		m.review.details.scroll(ev.wheel * wheelLines)
+		return
+	}
+
+	if m.review.mode == modeConfirmDelete {
+		m.review.mode = modeBrowse
+		if ev.key == "d" || ev.key == "D" {
+			m.deleteFromBucket()
+		}
+		return
+	}
+
+	switch ev.key {
+	case "left", "h":
+		m.review.idx = max(m.review.idx-1, 0)
+		m.review.load()
+	case "right", "l":
+		m.review.idx = min(m.review.idx+1, m.review.shown-1)
+		m.review.load()
+	case "r", "R":
+		m.replaceCurrent()
+	case "d", "D":
+		if m.canReplace() {
+			m.review.mode = modeConfirmDelete
+		}
+	case "b", "B":
+		m.commitBucket()
+	default:
+		m.endBucketReview()
+	}
+}
+
+// canReplace reports whether another matching image can take the place of the
+// one on screen, saying so when none can.
+func (m *discoverModel) canReplace() bool {
+	if len(m.review.images) <= m.review.shown {
+		m.review.errMsg = "no more images to replace it"
+		return false
+	}
+	return true
+}
+
+// replaceCurrent takes the image on screen out of the bucket, so the next
+// matching image steps into the last place. The removed image is gone from the
+// list, so it is not offered again.
+func (m *discoverModel) replaceCurrent() {
+	if !m.canReplace() {
+		return
+	}
+	m.review.images = slices.Delete(m.review.images, m.review.idx, m.review.idx+1)
+	m.review.load()
+}
+
+// deleteFromBucket deletes the image on screen from disk and fills its place
+// in the bucket.
+func (m *discoverModel) deleteFromBucket() {
+	if err := os.Remove(m.review.images[m.review.idx].path); err != nil {
+		m.review.errMsg = firstLine(err.Error())
+		return
+	}
+	m.replaceCurrent()
+}
+
+// endBucketReview returns to browsing, wiping the review so the browser
+// repaints over a clean screen. Images deleted or moved during the review are
+// gone from the lists the browser cached.
+func (m *discoverModel) endBucketReview() {
+	m.mode, m.review = discoverBrowse, viewModel{}
 	m.imageCache = map[string][]string{}
 	m.detailCache = map[string][]string{}
+	m.clearScreen()
+}
+
+// clearScreen blanks the terminal and forgets the drawn image, so the next
+// paint draws its image again.
+func (m *discoverModel) clearScreen() {
+	m.painted = ""
+	fmt.Fprint(m.out, kittyDeleteImages+eraseScreen)
+}
+
+// commitBucket moves the reviewed images into the next bucket, reporting where
+// they went.
+func (m *discoverModel) commitBucket() {
+	picked := make([]string, m.review.shown)
+	for i, image := range m.review.images[:m.review.shown] {
+		picked[i] = image.path
+	}
+	m.endBucketReview()
+
+	dir, err := moveToBucket(picked, m.bucketDir, strings.TrimSuffix(m.selected().name, ".evoke"))
 	if err != nil {
 		m.errMsg = firstLine(err.Error())
 		return
 	}
 	m.noteMsg = fmt.Sprintf("moved %d to %s", len(picked), dir)
+}
+
+// paintBucketReview draws the viewer's panes over the bucket's images.
+func (m *discoverModel) paintBucketReview() {
+	m.review.layout()
+	m.review.paint()
 }

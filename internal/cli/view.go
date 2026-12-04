@@ -205,6 +205,12 @@ type viewModel struct {
 	// so tests drive the prompt without spawning a process or reaching ComfyUI.
 	runCommand func(cmd, source string, args []string) (string, error)
 
+	// countMore reports how many images lie beyond shown, instead of a bare +.
+	countMore bool
+	// controls, when set, replaces the controls row. A host that drives the
+	// panes with its own keys says what they are here.
+	controls string
+
 	exitMsg string
 }
 
@@ -681,8 +687,12 @@ func (m *viewModel) statusBar() string {
 	}
 
 	count := fmt.Sprintf("%d/%d", m.idx+1, m.shown)
-	if m.shown < len(m.images) {
-		count += "+"
+	if more := len(m.images) - m.shown; more > 0 {
+		if m.countMore {
+			count += fmt.Sprintf(" +%d", more)
+		} else {
+			count += "+"
+		}
 	}
 	bar := fmt.Sprintf("\033[1m[%s]\033[0m  %s", count, m.images[m.idx].label())
 	if m.errMsg != "" {
@@ -695,6 +705,9 @@ func (m *viewModel) statusBar() string {
 }
 
 func (m *viewModel) controlsBar() string {
+	if m.controls != "" && m.mode == modeBrowse {
+		return m.controls
+	}
 	switch m.mode {
 	case modeConfirmDelete:
 		return "\033[1;31many key cancel  d again to delete\033[0m"

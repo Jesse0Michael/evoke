@@ -60,14 +60,19 @@ func loadImages(outputDir string) ([]viewImage, error) {
 
 	imgs := make([]viewImage, 0, len(files))
 	for _, f := range files {
-		rel, _ := filepath.Rel(outputDir, f.path)
-		sub := filepath.Dir(rel)
-		if sub == "." {
-			sub = ""
-		}
-		imgs = append(imgs, viewImage{path: f.path, filename: filepath.Base(f.path), subfolder: sub})
+		imgs = append(imgs, newViewImage(outputDir, f.path))
 	}
 	return imgs, nil
+}
+
+// newViewImage describes the image at path, which lies under outputDir.
+func newViewImage(outputDir, path string) viewImage {
+	rel, _ := filepath.Rel(outputDir, path)
+	sub := filepath.Dir(rel)
+	if sub == "." {
+		sub = ""
+	}
+	return viewImage{path: path, filename: filepath.Base(path), subfolder: sub}
 }
 
 // resolveOutputDir returns the image output directory: EVOKE_OUTPUT_DIR, else
