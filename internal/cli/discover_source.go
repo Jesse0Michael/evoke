@@ -121,6 +121,16 @@ func (idx sourceIndex) imagesFor(path string, roots []sourceRoot) []string {
 	return idx.queryImages("base:" + filepath.Base(path))
 }
 
+// imagesNamed returns every output image that named a source file called
+// name.evoke, in whichever directory it sat. The result may repeat an image.
+func (idx sourceIndex) imagesNamed(name string) []string {
+	if idx.db == nil {
+		return nil
+	}
+	file := name + ".evoke"
+	return append(idx.queryImages("base:"+file), idx.queryImages(file)...)
+}
+
 // queryImages returns every image recorded under key, newest first.
 func (idx sourceIndex) queryImages(key string) []string {
 	rows, err := idx.db.Query(`SELECT image_path FROM source_images WHERE source_key = ? ORDER BY mod_time_ns DESC`, key)

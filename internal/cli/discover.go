@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -53,7 +54,8 @@ func runDiscover(_ context.Context) error {
 	// background: the tree is navigable immediately and the image pane fills
 	// in the moment the scan finishes.
 	sourcesReady := make(chan sourceIndex, 1)
-	if outputDir := resolveOutputDir(st); outputDir != "" {
+	outputDir := resolveOutputDir(st)
+	if outputDir != "" {
 		go func() { sourcesReady <- buildSourceIndex(outputDir) }()
 	} else {
 		close(sourcesReady)
@@ -77,6 +79,9 @@ func runDiscover(_ context.Context) error {
 	m.out = os.Stdout
 	m.draw = drawImage
 	m.runTag = runEvokeTagAdd
+	if outputDir != "" {
+		m.bucketDir = filepath.Join(outputDir, "buckets")
+	}
 	m.size = func() (int, int) {
 		w, h, err := term.GetSize(fd)
 		if err != nil || w == 0 || h == 0 {
@@ -239,6 +244,8 @@ const (
 	discoverBrowse discoverMode = iota
 	// discoverPrompt collects the tags for `evoke tag add` on the controls row.
 	discoverPrompt
+	// discoverBucketPrompt collects the mode and source filters for a bucket.
+	discoverBucketPrompt
 )
 
 // detailCacheLimit bounds the parsed-detail cache, matching the viewer's own
@@ -289,6 +296,11 @@ type discoverModel struct {
 	// runTag submits `evoke tag add` for path with tags, returning what it
 	// reported. A seam so tests drive the prompt without spawning a process.
 	runTag func(path string, tags []string) (string, error)
+
+	// bucketDir is where buckets of images are moved to; empty when no output
+	// directory is configured.
+	bucketDir string
+	rng       *rand.Rand
 }
 
 func newDiscoverModel(tree *discoverNode, roots []sourceRoot, sources sourceIndex) discoverModel {
@@ -302,6 +314,7 @@ func newDiscoverModel(tree *discoverNode, roots []sourceRoot, sources sourceInde
 		size:        func() (int, int) { return 120, 40 },
 		out:         io.Discard,
 		runTag:      func(string, []string) (string, error) { return "", nil },
+		rng:         rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())),
 	}
 }
 
@@ -405,12 +418,16 @@ func (m *discoverModel) handle(ev event) bool {
 		return false
 	}
 
-	if m.mode == discoverPrompt {
+	if m.mode != discoverBrowse {
 		switch ev.key {
 		case "esc", "ctrl+c":
 			m.mode, m.promptInput = discoverBrowse, ""
 		case "enter":
-			m.submitTag()
+			if m.mode == discoverBucketPrompt {
+				m.submitBucket()
+			} else {
+				m.submitTag()
+			}
 		case "backspace":
 			if n := len(m.promptInput); n > 0 {
 				m.promptInput = m.promptInput[:n-1]
@@ -444,6 +461,10 @@ func (m *discoverModel) handle(ev event) bool {
 	case "t", "T":
 		if sel := m.selected(); sel != nil && !sel.isDir {
 			m.mode, m.promptInput = discoverPrompt, ""
+		}
+	case "b", "B":
+		if m.selected() != nil {
+			m.mode, m.promptInput = discoverBucketPrompt, ""
 		}
 	}
 	m.load()
@@ -738,7 +759,7 @@ func (m *discoverModel) paint() {
 		_, _ = io.WriteString(m.out, cursorHide)
 	}
 
-	if m.mode == discoverPrompt {
+	if m.mode != discoverBrowse {
 		fmt.Fprintf(m.out, "\033[%d;%dH%s", m.height, m.promptCursorCol(), cursorShow)
 	}
 }
@@ -815,9 +836,9 @@ func (m *discoverModel) statusBar() string {
 	return bar
 }
 
-// controlsBar renders the key hints, or the tag prompt while it is open.
+// controlsBar renders the key hints, or the open prompt.
 func (m *discoverModel) controlsBar() string {
-	if m.mode == discoverPrompt {
+	if m.mode != discoverBrowse {
 		return "\033[2m" + m.promptLabel() + "\033[0m" + m.promptLine()
 	}
 
@@ -828,12 +849,20 @@ func (m *discoverModel) controlsBar() string {
 	if sel := m.selected(); sel != nil && !sel.isDir {
 		hints = append(hints, "t tag")
 	}
+	if m.selected() != nil {
+		hints = append(hints, "b bucket")
+	}
 	hints = append(hints, "q quit")
 	return "\033[2m" + strings.Join(hints, "  ") + "\033[0m"
 }
 
 // promptLabel names the command being collected for.
-func (m *discoverModel) promptLabel() string { return "tag ▸ " }
+func (m *discoverModel) promptLabel() string {
+	if m.mode == discoverBucketPrompt {
+		return "bucket (linear|random|spread) [source …] [-source …] ▸ "
+	}
+	return "tag ▸ "
+}
 
 // promptLine is the typed text as it appears on the controls row, truncated
 // from the left so the caret's end stays visible, matching the viewer.
