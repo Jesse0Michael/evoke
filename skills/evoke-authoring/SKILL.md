@@ -160,7 +160,7 @@ APPEARANCE
     female focus, glamorous, confident expression
 
 APPAREL
-    loose open shirt, thong panties
+    oversized cardigan, white tank top, pajama pants
 
 ENVIRONMENT
     bathroom vanity, mirror, makeup products, soft lighting
