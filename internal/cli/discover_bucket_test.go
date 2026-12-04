@@ -325,8 +325,8 @@ func TestDiscoverModelBucketPrompt(t *testing.T) {
 			m := newDiscoverModel(buildDiscoverTree(roots), roots, testSourceIndex(t, out))
 			var screen bytes.Buffer
 			m.out = &screen
-			m.bucketDir = filepath.Join(out, "buckets")
-			require.NoError(t, os.MkdirAll(m.bucketDir, 0o755))
+			m.outputDir = out
+			require.NoError(t, os.MkdirAll(m.bucketDir(), 0o755))
 
 			var events []event
 			for _, key := range tt.keys {
@@ -351,7 +351,7 @@ func TestDiscoverModelBucketPrompt(t *testing.T) {
 			require.Equal(t, tt.wantIdx, m.review.idx)
 			require.Equal(t, tt.wantReviewErr, m.review.errMsg)
 			require.Equal(t, tt.wantErr, m.errMsg)
-			require.Equal(t, expected, listBuckets(t, m.bucketDir))
+			require.Equal(t, expected, listBuckets(t, m.bucketDir()))
 			for _, image := range tt.wantGone {
 				require.NoFileExists(t, filepath.Join(out, image))
 			}

@@ -101,11 +101,7 @@ func runViewer(_ context.Context, pageSize int) error {
 	m := newViewModel(outputDir, images, pageSize)
 	m.out = os.Stdout
 	m.draw = drawImage
-	m.copyText = copyTextToClipboard
-	m.copyImage = copyImageToClipboard
-	m.reveal = revealInFinder
-	m.runCommand = runEvokeImageCommand
-	m.sleep = time.Sleep
+	m.useSystem()
 	m.size = func() (int, int) {
 		w, h, err := term.GetSize(fd)
 		if err != nil || w == 0 || h == 0 {
@@ -205,6 +201,9 @@ type viewModel struct {
 	// so tests drive the prompt without spawning a process or reaching ComfyUI.
 	runCommand func(cmd, source string, args []string) (string, error)
 
+	// fixed marks images as a chosen selection: output generated later is not
+	// part of it, so stepping left from the newest image rescans nothing.
+	fixed bool
 	// countMore reports how many images lie beyond shown, instead of a bare +.
 	countMore bool
 	// controls, when set, replaces the controls row. A host that drives the
@@ -234,6 +233,16 @@ func newViewModel(outputDir string, images []viewImage, pageSize int) viewModel 
 		sleep:      func(time.Duration) {},
 		runCommand: func(string, string, []string) (string, error) { return "", nil },
 	}
+}
+
+// useSystem points the file actions at the real clipboard, Finder, ComfyUI and
+// clock.
+func (m *viewModel) useSystem() {
+	m.copyText = copyTextToClipboard
+	m.copyImage = copyImageToClipboard
+	m.reveal = revealInFinder
+	m.runCommand = runEvokeImageCommand
+	m.sleep = time.Sleep
 }
 
 // run is the input loop. A whole read is decoded and applied before painting,
@@ -334,7 +343,7 @@ func (m *viewModel) handle(ev event) bool {
 		if m.idx > 0 {
 			m.idx--
 			m.load()
-		} else {
+		} else if !m.fixed {
 			// Already at the newest: this is the moment to look for newer output.
 			m.newer()
 		}

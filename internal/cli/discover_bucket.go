@@ -52,10 +52,10 @@ func filesMatching(tree *discoverNode, sel evoke.Selector) []string {
 	return matched
 }
 
-// bucketCandidates is every output image made from node — the file itself, or
+// selectionImages is every output image made from node — the file itself, or
 // any file beneath a directory — that was also made from a file matching each
-// filter and is not already in a bucket under skipDir, newest first.
-func bucketCandidates(idx sourceIndex, roots []sourceRoot, tree, node *discoverNode, filters []evoke.Selector, skipDir string) ([]string, error) {
+// filter and is not under skipDir, newest first.
+func selectionImages(idx sourceIndex, roots []sourceRoot, tree, node *discoverNode, filters []evoke.Selector, skipDir string) ([]string, error) {
 	modTimes := map[string]int64{}
 	for _, file := range evokeFilesUnder(node) {
 		for _, image := range idx.imagesFor(file, roots) {
@@ -152,6 +152,15 @@ func spreadOrder(images []string) []string {
 	return ordered
 }
 
+// bucketDir is where buckets of images are moved to, directly under the output
+// directory; empty when none is configured.
+func (m *discoverModel) bucketDir() string {
+	if m.outputDir == "" {
+		return ""
+	}
+	return filepath.Join(m.outputDir, "buckets")
+}
+
 // moveToBucket moves images into the next numbered bucket for name under root
 // (name-001, name-002, …), returning the bucket's directory. Numbering
 // continues past any bucket already there, so a posted-and-deleted bucket's
@@ -219,12 +228,12 @@ func (m *discoverModel) startBucketReview() {
 	if sel == nil {
 		return
 	}
-	if m.bucketDir == "" {
+	if m.outputDir == "" {
 		m.errMsg = "no output directory configured"
 		return
 	}
 
-	images, err := bucketCandidates(m.sources, m.roots, m.stack[0].node, sel, filters, m.bucketDir)
+	images, err := selectionImages(m.sources, m.roots, m.stack[0].node, sel, filters, m.bucketDir())
 	if err != nil {
 		m.errMsg = err.Error()
 		return
@@ -234,15 +243,13 @@ func (m *discoverModel) startBucketReview() {
 		return
 	}
 
-	// Buckets sit directly under the output directory.
-	outputDir := filepath.Dir(m.bucketDir)
 	ordered := spreadOrder(images)
 	matches := make([]viewImage, len(ordered))
 	for i, image := range ordered {
-		matches[i] = newViewImage(outputDir, image)
+		matches[i] = newViewImage(m.outputDir, image)
 	}
 
-	m.review = newViewModel(outputDir, matches, bucketSize)
+	m.review = newViewModel(m.outputDir, matches, bucketSize)
 	m.review.out, m.review.draw, m.review.size = m.out, m.draw, m.size
 	m.review.countMore = true
 	m.review.controls = "\033[1;31m← → browse  r remove  d delete  b again to bucket  any other key cancel\033[0m"
@@ -345,7 +352,7 @@ func (m *discoverModel) commitBucket() {
 	}
 	m.endBucketReview()
 
-	dir, err := moveToBucket(picked, m.bucketDir, strings.TrimSuffix(m.selected().name, ".evoke"))
+	dir, err := moveToBucket(picked, m.bucketDir(), strings.TrimSuffix(m.selected().name, ".evoke"))
 	if err != nil {
 		m.errMsg = firstLine(err.Error())
 		return

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -78,9 +79,8 @@ func runDiscover(_ context.Context) error {
 	m.out = os.Stdout
 	m.draw = drawImage
 	m.runTag = runEvokeTagAdd
-	if outputDir != "" {
-		m.bucketDir = filepath.Join(outputDir, "buckets")
-	}
+	m.outputDir = outputDir
+	m.wireViewer = (*viewModel).useSystem
 	m.size = func() (int, int) {
 		w, h, err := term.GetSize(fd)
 		if err != nil || w == 0 || h == 0 {
@@ -245,6 +245,8 @@ const (
 	discoverPrompt
 	// discoverBucketPrompt collects the optional tag filters for a bucket.
 	discoverBucketPrompt
+	// discoverView hands the keys to the image viewer.
+	discoverView
 	// discoverBucketReview shows the images a bucket would take in the viewer's
 	// layout until the user accepts or cancels.
 	discoverBucketReview
@@ -299,9 +301,15 @@ type discoverModel struct {
 	// reported. A seam so tests drive the prompt without spawning a process.
 	runTag func(path string, tags []string) (string, error)
 
-	// bucketDir is where buckets of images are moved to; empty when no output
-	// directory is configured.
-	bucketDir string
+	// outputDir is where generated images are written; empty when none is
+	// configured.
+	outputDir string
+	// viewer is the image viewer over the selection's images while mode is
+	// discoverView.
+	viewer viewModel
+	// wireViewer connects a viewer's file actions to the system. A seam so
+	// tests open a viewer without a clipboard, Finder or ComfyUI.
+	wireViewer func(*viewModel)
 	// review is the viewer's own panes over every image that matches, in spread
 	// order. The first bucketSize are the bucket; the rest are the replacements,
 	// in the order they step up when one is removed.
@@ -319,6 +327,7 @@ func newDiscoverModel(tree *discoverNode, roots []sourceRoot, sources sourceInde
 		size:        func() (int, int) { return 120, 40 },
 		out:         io.Discard,
 		runTag:      func(string, []string) (string, error) { return "", nil },
+		wireViewer:  func(*viewModel) {},
 	}
 }
 
@@ -421,6 +430,12 @@ func (m *discoverModel) handle(ev event) bool {
 		m.reviewBucket(ev)
 		return false
 	}
+	if m.mode == discoverView {
+		if m.viewer.handle(ev) {
+			m.endView()
+		}
+		return false
+	}
 
 	if ev.wheel != 0 {
 		m.details.scroll(ev.wheel * wheelLines)
@@ -471,6 +486,8 @@ func (m *discoverModel) handle(ev event) bool {
 		if sel := m.selected(); sel != nil && !sel.isDir {
 			m.mode, m.promptInput = discoverPrompt, ""
 		}
+	case "v", "V":
+		m.startView()
 	case "b", "B":
 		if m.selected() != nil {
 			m.mode, m.promptInput = discoverBucketPrompt, ""
@@ -478,6 +495,52 @@ func (m *discoverModel) handle(ev event) bool {
 	}
 	m.load()
 	return false
+}
+
+// startView opens the image viewer over every output image made from the
+// selection, newest first, on the example the image pane was showing.
+func (m *discoverModel) startView() {
+	sel := m.selected()
+	if sel == nil {
+		return
+	}
+	if m.outputDir == "" {
+		m.errMsg = "no output directory configured"
+		return
+	}
+
+	paths, err := selectionImages(m.sources, m.roots, m.stack[0].node, sel, nil, "")
+	if err != nil {
+		m.errMsg = err.Error()
+		return
+	}
+	if len(paths) == 0 {
+		m.errMsg = "no images"
+		return
+	}
+	images := make([]viewImage, len(paths))
+	for i, path := range paths {
+		images[i] = newViewImage(m.outputDir, path)
+	}
+
+	m.viewer = newViewModel(m.outputDir, images, 0)
+	m.viewer.fixed = true
+	m.viewer.out, m.viewer.draw, m.viewer.size = m.out, m.draw, m.size
+	m.wireViewer(&m.viewer)
+	if i := slices.Index(paths, m.currentImagePath()); i > 0 {
+		m.viewer.idx = i
+	}
+	m.mode = discoverView
+	m.clearScreen()
+}
+
+// endView returns to browsing. Images deleted in the viewer are gone from the
+// lists the browser cached.
+func (m *discoverModel) endView() {
+	m.mode, m.viewer = discoverBrowse, viewModel{}
+	m.imageCache = map[string][]string{}
+	m.detailCache = map[string][]string{}
+	m.clearScreen()
 }
 
 // submitTag runs `evoke tag add` for the selected file with the typed
@@ -714,6 +777,11 @@ func (m *discoverModel) paint() {
 		m.paintBucketReview()
 		return
 	}
+	if m.mode == discoverView {
+		m.viewer.layout()
+		m.viewer.paint()
+		return
+	}
 
 	var b strings.Builder
 	b.WriteString(cursorHide)
@@ -863,7 +931,7 @@ func (m *discoverModel) controlsBar() string {
 		hints = append(hints, "t tag")
 	}
 	if m.selected() != nil {
-		hints = append(hints, "b bucket")
+		hints = append(hints, "v view", "b bucket")
 	}
 	hints = append(hints, "q quit")
 	return "\033[2m" + strings.Join(hints, "  ") + "\033[0m"

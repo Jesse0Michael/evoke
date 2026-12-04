@@ -486,3 +486,83 @@ func TestBuildSourceIndexIsIncremental(t *testing.T) {
 	newer := writeSourceImage(t, dir, "two.png", []string{"aria.evoke"}, time.Minute)
 	require.Equal(t, []string{newer, older}, testSourceIndex(t, dir).imagesFor("/root/characters/aria.evoke", roots))
 }
+
+// TestDiscoverModelView drives v against a real source index: the selection's
+// images open in the viewer, newest first, and nothing else does.
+func TestDiscoverModelView(t *testing.T) {
+	tests := []struct {
+		name     string
+		keys     []string
+		expected []string
+		wantMode discoverMode
+		wantIdx  int
+		wantErr  string
+	}{
+		{
+			name:     "a file opens its own images newest first",
+			keys:     []string{"right", "v"},
+			expected: []string{"aria-new.png", "aria-old.png"},
+			wantMode: discoverView,
+		},
+		{
+			name:     "a directory opens every image beneath it newest first",
+			keys:     []string{"v"},
+			expected: []string{"beta.png", "aria-new.png", "aria-old.png"},
+			wantMode: discoverView,
+		},
+		{
+			name:     "it opens on the example the image pane was showing",
+			keys:     []string{"right", "]", "v"},
+			expected: []string{"aria-new.png", "aria-old.png"},
+			wantMode: discoverView,
+			wantIdx:  1,
+		},
+		{
+			name:     "left at the newest image does not pull in other output",
+			keys:     []string{"right", "v", "left"},
+			expected: []string{"aria-new.png", "aria-old.png"},
+			wantMode: discoverView,
+		},
+		{
+			name:     "q returns to the browser",
+			keys:     []string{"right", "v", "q"},
+			wantMode: discoverBrowse,
+		},
+		{
+			name:     "a selection nothing was generated from is reported",
+			keys:     []string{"down", "v"},
+			wantMode: discoverBrowse,
+			wantErr:  "no images",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("EVOKE_HOME", t.TempDir())
+			out := t.TempDir()
+			for _, dir := range []string{"aria", "beta"} {
+				require.NoError(t, os.MkdirAll(filepath.Join(out, dir), 0o755))
+			}
+			writeSourceImage(t, filepath.Join(out, "aria"), "aria-new.png", []string{"characters/aria.evoke"}, time.Minute)
+			writeSourceImage(t, filepath.Join(out, "aria"), "aria-old.png", []string{"characters/aria.evoke"}, 3*time.Minute)
+			writeSourceImage(t, filepath.Join(out, "beta"), "beta.png", []string{"characters/beta.evoke"}, 10*time.Second)
+
+			m := newDiscoverModel(syntheticTree(), []sourceRoot{{Path: "/root"}}, testSourceIndex(t, out))
+			m.outputDir = out
+
+			var events []event
+			for _, key := range tt.keys {
+				events = append(events, event{key: key})
+			}
+			m = discoverPress(m, events...)
+
+			var names []string
+			for _, image := range m.viewer.images {
+				names = append(names, image.filename)
+			}
+			require.Equal(t, tt.expected, names)
+			require.Equal(t, tt.wantMode, m.mode)
+			require.Equal(t, tt.wantIdx, m.viewer.idx)
+			require.Equal(t, tt.wantErr, m.errMsg)
+		})
+	}
+}
